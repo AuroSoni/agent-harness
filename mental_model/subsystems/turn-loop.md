@@ -85,7 +85,7 @@ Two mechanisms.
 | | |
 |---|---|
 | Triggers | `auto`: the estimate passes `threshold_tokens` (default 160,000). `overflow`: the provider says the request is too large |
-| What it does | Keeps roughly the most recent `preserve_recent_tokens` (default 40,000; half that on `overflow`), cut at a user message. Summarizes the rest with a direct provider call. The context becomes the summary plus the recent part |
+| What it does | Keeps roughly the most recent `preserve_recent_tokens` (default 40,000; half that on `overflow`), cut at a user message. Summarizes the rest with one call through the provider's `side_calls()`, the provider itself unless it says otherwise ([Providers](providers.md#the-optional-lifecycle)). The context becomes the summary plus the recent part, and the provider is told (`history_replaced`) |
 | Hooks | `before_compact` can veto an `auto` compaction. A veto on `overflow` fails the run with `CONTEXT_OVERFLOW`. `after_compact` gets the message counts |
 | Frames | `custom` `compaction_start` and `compaction_end` |
 
@@ -104,7 +104,7 @@ The logs keep the original; only the context gets the reference. Tools can also 
 ## Errors
 
 - **Provider errors** are classified and retried by the [provider](providers.md#errors-and-retries). What survives the retries reaches the loop.
-- **A request that is too large** triggers an `overflow` compaction and a retry of the step, when compaction is configured. If compaction changes nothing, the error stands and the run ends as errored.
+- **A request that is too large** triggers an `overflow` compaction and a retry of the step, when compaction is configured. If compaction changes nothing, or the step has already compacted twice (`MAX_OVERFLOW_COMPACTIONS`), the error stands and the run ends as errored. The bound matters when the run's own prompt is too large: each compaction after that re-summarizes the summary, which counts as a change.
 - **Anything else** ends the run as [errored](../features/run.md#an-errored-run). That includes an exception from a hook.
 - **A tool that raises** is not a loop error. Its exception becomes an error result the model sees.
 

@@ -65,7 +65,8 @@ A good first read is [features/run.md](features/run.md), then [subsystems/sessio
 
 - [subsystems/session-actor.md](subsystems/session-actor.md): `SessionManager`, `submit` and its three planes, `Ack`, the actor, the await table
 - [subsystems/turn-loop.md](subsystems/turn-loop.md): the step loop, the tool round, chain repair, compaction and externalization
-- [subsystems/providers.md](subsystems/providers.md): the `Provider` protocol, the Anthropic request, retries, what LiteLLM lacks
+- [subsystems/providers.md](subsystems/providers.md): the `Provider` protocol and its optional lifecycle, the Anthropic request, retries, what LiteLLM lacks
+- [subsystems/claude-code-provider.md](subsystems/claude-code-provider.md): Claude through Claude Code's CLI: a process per run, the transcript and the ledger, the fallback to the direct client, compaction and sub-agents on it
 - [subsystems/hooks-and-profiles.md](subsystems/hooks-and-profiles.md): the 13 hooks, what each can change or block, and switchable profiles
 - [subsystems/identity.md](subsystems/identity.md): `SessionPrincipal`, the ownership rule, where it is enforced
 - [subsystems/streaming.md](subsystems/streaming.md): the wire protocol: content and meta frames, order, SSE framing
@@ -73,7 +74,7 @@ A good first read is [features/run.md](features/run.md), then [subsystems/sessio
 - [subsystems/tools.md](subsystems/tools.md): `@tool`, the registry, `ToolContext`, result envelopes, the common tools
 - [subsystems/sub-agents.md](subsystems/sub-agents.md): `spawn_subagent`; what a child shares with its parent
 - [subsystems/mcp.md](subsystems/mcp.md): tools from external MCP servers, their life cycle and results
-- [subsystems/storage.md](subsystems/storage.md): the four tables, the Postgres adapters, tenant scoping, schema versioning, analytics
+- [subsystems/storage.md](subsystems/storage.md): the four tables and the Claude Code ones, the Postgres adapters, tenant scoping, schema versioning, analytics
 - [subsystems/sandbox.md](subsystems/sandbox.md): the agent's filesystem and shell; local and E2B; life cycle, coordinator, snapshots
 - [subsystems/blob-store-and-media.md](subsystems/blob-store-and-media.md): keyed blobs for checkpoints; media for uploads and exported files
 
@@ -140,6 +141,9 @@ Who and where:
 - **Profile**: a named set of tools, system prompt and tail. A consumer may call it a mode. [subsystems/hooks-and-profiles.md](subsystems/hooks-and-profiles.md).
 - **Zone**: a named directory of a sandbox (`workspace/`, `.exports/`, …). [subsystems/sandbox.md](subsystems/sandbox.md).
 - **Coordinator**: the host's object that serializes sandbox use across processes.
+- **Transport**: how Claude's model calls are carried: the direct client (`AnthropicProvider`, on an API key) or Claude Code (`ClaudeCodeProvider`, on a claude.ai plan's login). [subsystems/claude-code-provider.md](subsystems/claude-code-provider.md).
+- **Fallback**: a Claude Code session moving to the direct client for good, when Claude Code can't carry a step.
+- **Ledger**: the Claude Code provider's map from points in the library's history to the transcript entries that hold them, so a run resumes Claude Code's copy of the conversation.
 - **agent-base**: the library and its package name. The repo is `agent-harness`; the library is to take that name too.
 
 Characters without a file of their own:
