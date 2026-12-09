@@ -1,4 +1,4 @@
-"""Interface spec: one step on Claude Code (mental_model/planned_items/claude-code-provider.md › How a step works).
+"""Interface spec: one step on Claude Code (mental_model/subsystems/claude-code-provider.md › How a step works).
 
 - What the CLI is given: the library's tools as in-process MCP tools, no Claude Code tools but the web ones, no
   settings, a permission callback that refuses anything else, an environment with no API key.

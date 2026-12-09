@@ -1,5 +1,5 @@
 """Interface spec: the model is told the names Claude Code holds its tools under
-(mental_model/planned_items/claude-code-provider.md › How a step works).
+(mental_model/subsystems/claude-code-provider.md › How a step works).
 
 Claude Code lists the library's tools as ``mcp__<server>__<tool>``, while a host's system prompt names them bare
 (``set_cell_range``). A model that calls a tool by its bare name gets Claude Code's "No such tool available" and

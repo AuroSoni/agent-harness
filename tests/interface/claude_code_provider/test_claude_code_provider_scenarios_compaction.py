@@ -1,5 +1,5 @@
 """Stress scenarios: the Claude Code provider under ``AnthropicAgent`` across compaction, sub-agents and concurrency
-(mental_model/planned_items/claude-code-provider.md › Turn loop: compaction, Sub-agents, How a run's process lives).
+(mental_model/subsystems/claude-code-provider.md › Compaction on Claude Code, Sub-agents, Processes and slots).
 
 - Compaction over many runs: each compaction re-seeds a fresh session, later runs and a cold load resume the latest
   one, and every step stays on Claude Code.

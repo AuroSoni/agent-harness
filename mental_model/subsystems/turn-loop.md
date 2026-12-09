@@ -85,7 +85,7 @@ Two mechanisms.
 | | |
 |---|---|
 | Triggers | `auto`: the estimate passes `threshold_tokens` (default 160,000). `overflow`: the provider says the request is too large |
-| What it does | Keeps roughly the most recent `preserve_recent_tokens` (default 40,000; half that on `overflow`), cut at a user message. Summarizes the rest with a direct provider call. The context becomes the summary plus the recent part |
+| What it does | Keeps roughly the most recent `preserve_recent_tokens` (default 40,000; half that on `overflow`), cut at a user message. Summarizes the rest with one call through the provider's `side_calls()`, the provider itself unless it says otherwise ([Providers](providers.md#the-optional-lifecycle)). The context becomes the summary plus the recent part, and the provider is told (`history_replaced`) |
 | Hooks | `before_compact` can veto an `auto` compaction. A veto on `overflow` fails the run with `CONTEXT_OVERFLOW`. `after_compact` gets the message counts |
 | Frames | `custom` `compaction_start` and `compaction_end` |
 

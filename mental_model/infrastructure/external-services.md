@@ -20,6 +20,7 @@ flowchart LR
 | Service | Used by | Needed when | How the library reaches it |
 |---|---|---|---|
 | Anthropic Messages API | [Providers](../subsystems/providers.md) | Running `AnthropicAgent` | The `anthropic` SDK. The key is resolved by the SDK from `ANTHROPIC_API_KEY`, or the host injects a client; `fallback_api_keys` adds spares |
+| Claude Code, on a claude.ai plan | [Claude Code provider](../subsystems/claude-code-provider.md) | Passing `ClaudeCodeProvider` (extra `claude-code`) | The `claude-agent-sdk`, which starts the CLI it bundles, one process per run. The CLI runs on the plan's login (`CLAUDE_CODE_OAUTH_TOKEN` or a local sign-in), never on an API key: its environment blanks `ANTHROPIC_API_KEY`. Its fallback is the Anthropic Messages API, on the host's key |
 | Other model APIs | [Providers](../subsystems/providers.md) | Running `LiteLLMAgent` | `litellm`, which resolves each provider's key itself |
 | PostgreSQL | [Storage](../subsystems/storage.md) | Using the Postgres adapters | The host creates an `asyncpg` pool and passes it in, or gives an adapter a DSN (`from_dsn`) and lets it own a pool. The library reads no connection string from the environment |
 | S3, or an S3-compatible store | [Blob store and media](../subsystems/blob-store-and-media.md) | Using the S3 implementations | `boto3` / `aioboto3`, with the default AWS credential chain. The host passes the bucket |
@@ -38,6 +39,7 @@ The library reads almost nothing from the environment itself.
 | `S3_ENDPOINT_URL` | `S3Settings.from_env`, for S3-compatible stores |
 | A bucket variable the host names | `S3Settings.from_env(bucket_var=...)` |
 | `ANTHROPIC_API_KEY`, provider keys, AWS credentials, the E2B key | The respective SDKs, not the library |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Claude Code's CLI, for the plan's login |
 
 `.env.example` at the repo root lists the conventional names.
 
@@ -48,6 +50,7 @@ A [local sandbox](../subsystems/sandbox.md#the-two-implementations) runs command
 | Service down | What the session does |
 |---|---|
 | Model API | Retries with backoff, then the run ends as [errored](../features/run.md#an-errored-run) |
+| Claude Code (the CLI, its login, the plan's limit, no free process) | The session moves to the direct client for good, or the step fails with `fallback="off"`. An error the model API reports through the CLI fails the step typed, and the session stays on Claude Code. See [Claude Code provider](../subsystems/claude-code-provider.md#when-something-goes-wrong) |
 | PostgreSQL | A failed save of the config or run row fails the run. A failed checkpoint is reported on the stream and the run still completes |
 | S3 (blob store) | The checkpoint cannot be captured; reported as above |
 | E2B | A lost VM is replaced and restored from the latest checkpoint. See [Sandbox](../subsystems/sandbox.md#life-of-a-remote-sandbox-in-a-session) |

@@ -1,5 +1,5 @@
 """Stress scenarios: how a session on Claude Code fails, end to end
-(mental_model/planned_items/claude-code-provider.md › How a step works).
+(mental_model/subsystems/claude-code-provider.md › How a step works).
 
 Mostly whole runs through ``AnthropicAgent`` over the scripted CLI (``_fakes.py``), with a few step-level ones where
 that is sharper. Each scenario ends with a leak check: every fake process closed, no slot held while no run is

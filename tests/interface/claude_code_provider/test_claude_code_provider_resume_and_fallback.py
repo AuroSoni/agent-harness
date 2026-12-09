@@ -1,5 +1,5 @@
 """Interface spec: where a run's process resumes, and the fallback to the direct client
-(mental_model/planned_items/claude-code-provider.md › How a step works).
+(mental_model/subsystems/claude-code-provider.md › How a step works).
 
 - A run's first step resumes at the longest history prefix the ledger knows: a plain resume at the transcript's
   end, a branch (``resume_session_at`` + ``fork_session``) before it, and what lies beyond the point as text. With

@@ -1,5 +1,5 @@
 """Interface spec: what a step does when Claude Code reports a failure
-(mental_model/planned_items/claude-code-provider.md › How a step works).
+(mental_model/subsystems/claude-code-provider.md › How a step works).
 
 - An error the model API reports through the CLI fails the step with a typed ``ProviderError``, as on the direct
   client: a context too long is ``CONTEXT_OVERFLOW`` (so the library's compaction can run and retry), an overloaded

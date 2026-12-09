@@ -1,5 +1,5 @@
 """Interface spec: a call Claude Code refused is not run
-(mental_model/planned_items/claude-code-provider.md › How a step works).
+(mental_model/subsystems/claude-code-provider.md › How a step works).
 
 Claude Code lists the library's tools as ``mcp__<server>__<tool>``. A model that calls one by its bare name (or calls
 any other tool the process doesn't hold) gets Claude Code's refusal, "No such tool available", with no handler

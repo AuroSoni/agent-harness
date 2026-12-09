@@ -1,5 +1,5 @@
 """Scenarios: a run's life on Claude Code, end to end through ``AnthropicAgent`` and the host's path
-(``SessionManager`` → ``attach_stream`` → ``submit``) (mental_model/planned_items/claude-code-provider.md).
+(``SessionManager`` → ``attach_stream`` → ``submit``) (mental_model/subsystems/claude-code-provider.md).
 
 - Parallel tool calls: each MCP handler gets exactly its own result, whatever the tools' speeds; a tool that raises,
   an image result and an empty result reach the CLI in MCP form.

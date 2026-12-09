@@ -1,6 +1,6 @@
-"""Interface spec: the Claude Code provider under ``AnthropicAgent`` — the runtime's provider lifecycle, compaction
-(option A), sub-agents and the request fields Claude Code can't honour
-(mental_model/planned_items/claude-code-provider.md › Changes to existing characters).
+"""Interface spec: the Claude Code provider under ``AnthropicAgent`` — the runtime's provider lifecycle, compaction,
+sub-agents and the request fields Claude Code can't honour
+(mental_model/subsystems/claude-code-provider.md › Compaction on Claude Code, Sub-agents, AnthropicLLMConfig on Claude Code; subsystems/providers.md › The optional lifecycle).
 
 - The runtime ends the run's process at the run's end (``end_run``), at an abort and a steer, and at the session's
   end (``aclose``). A paused run keeps it.

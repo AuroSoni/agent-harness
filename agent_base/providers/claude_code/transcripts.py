@@ -1,4 +1,4 @@
-"""The transcript store and the ledger (mental_model/planned_items/claude-code-provider.md).
+"""The transcript store and the ledger (mental_model/subsystems/claude-code-provider.md).
 
 **The transcript store** is the Claude Agent SDK's ``SessionStore``: the CLI mirrors every transcript entry it
 writes into it, and a resume materializes from it when the CLI's own file is gone (a redeploy, another host).
