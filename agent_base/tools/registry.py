@@ -19,6 +19,13 @@ from .tool_types import ToolResultEnvelope, GenericTextEnvelope, ToolSchema
 from .decorators import ExecutorType
 from .context import CTX_PARAM_NAME
 
+from agent_base.logging import get_logger
+
+logger = get_logger(__name__)
+
+#: How long a cancelled tool round waits for its tools to stop before it returns without them.
+LEFTOVER_TOOL_WAIT_S = 5.0
+
 if TYPE_CHECKING:
     from agent_base.sandbox.sandbox_types import Sandbox
     from .bundle import Toolish
@@ -272,7 +279,7 @@ class ToolRegistry:
 
         registered = self._tools[tool_name]
         clock = SpanClock()
-        start = time.monotonic()
+        start = time.perf_counter()  # SpanClock's clock: the window is derived from this duration
 
         call_kwargs = dict(tool_input)
         if ctx is not None and _accepts_ctx(registered.func):
@@ -297,7 +304,7 @@ class ToolRegistry:
             # Retain runtime-only raised exception for hooks.
             envelope.raised_error = e
 
-        envelope.duration_ms = (time.monotonic() - start) * 1000
+        envelope.duration_ms = (time.perf_counter() - start) * 1000
         trace_safe(
             "registry.execute.window", _stamp_window, envelope, clock, envelope.duration_ms
         )
@@ -456,6 +463,17 @@ class ToolRegistry:
                         pending = set()
                         break
         finally:
+            # This round itself was cancelled (a parent's abort reaching a
+            # sub-agent's tool round): its tools stop too, instead of running on.
+            # Bounded: a tool that swallows its cancellation runs on rather than
+            # holding the cancelled round open.
+            leftover = [t for t in tasks if not t.done()]
+            for t in leftover:
+                t.cancel()
+            if leftover:
+                _, stragglers = await asyncio.wait(leftover, timeout=LEFTOVER_TOOL_WAIT_S)
+                if stragglers:
+                    logger.warning("tool_round_cancelled_tools_still_running", count=len(stragglers))
             # Clean up cancel_task if it wasn't triggered
             if cancel_task and not cancel_task.done():
                 cancel_task.cancel()

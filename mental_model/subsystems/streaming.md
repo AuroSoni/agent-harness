@@ -54,6 +54,7 @@ The model's own output. Every frame has this header:
 
 - `agent` is the emitting agent's uuid, which is how a client tells a [sub-agent](sub-agents.md)'s output from the root's.
 - `seq` on content frames is always `0`. Order is the order of arrival.
+- A server tool's `name` is the provider's. On the direct client the web tools are `web_search` and `web_fetch`; on the [Claude Code provider](claude-code-provider.md#on-the-stream) they are Claude Code's own, `WebSearch` and `WebFetch`, and a call Claude Code refused also arrives as a `server_tool_call` and `server_tool_result` pair, under the name the model used.
 
 ## Meta frames
 

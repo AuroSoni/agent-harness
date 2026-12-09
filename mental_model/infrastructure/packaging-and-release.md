@@ -30,7 +30,7 @@ That freedom has a cost the consumer pays at its next pin: a breaking change her
 | Python | Declared as 3.10 or newer. Three modules import `typing.Self`, so it needs 3.11 in practice; the repo's `.python-version` is 3.12 |
 | Build | `hatchling`; the wheel contains `agent_base/` only |
 | Dependency manager | `uv`. `demos/fastapi_server` is a workspace member |
-| Extras | `mcp` (the [MCP](../subsystems/mcp.md) client), `e2b` (the [remote sandbox](../subsystems/sandbox.md)) |
+| Extras | `mcp` (the [MCP](../subsystems/mcp.md) client), `e2b` (the [remote sandbox](../subsystems/sandbox.md)), `claude-code` (the [Claude Code provider](../subsystems/claude-code-provider.md): `claude-agent-sdk==0.2.180`, `mcp>=1.28,<2`). Each imports lazily: using one without its extra raises an actionable `ImportError` |
 | Core dependencies | `anthropic`, `litellm`, `asyncpg`, `boto3` / `aioboto3`, `aiofiles`, `blake3`, `structlog`, `pillow`, `pymupdf`, `pyyaml`, `python-dotenv` |
 
 Where each part of the package is told:
@@ -40,6 +40,7 @@ Where each part of the package is told:
 | `session/`, `await_table/`, `core/runtime.py`, `core/commands.py`, `core/ack.py` | [Session actor](../subsystems/session-actor.md) |
 | `providers/anthropic/anthropic_agent.py`, `core/chain.py`, `core/renderer.py` | [Turn loop](../subsystems/turn-loop.md) |
 | `core/provider.py`, `providers/` | [Providers](../subsystems/providers.md) |
+| `providers/claude_code/`, `storage/pg/transcripts.py` | [Claude Code provider](../subsystems/claude-code-provider.md) |
 | `core/hooks/`, `profiles.py` | [Hooks and profiles](../subsystems/hooks-and-profiles.md) |
 | `core/identity.py` | [Identity](../subsystems/identity.md) |
 | `streaming/` | [Streaming](../subsystems/streaming.md) |

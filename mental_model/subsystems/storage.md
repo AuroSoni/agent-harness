@@ -1,6 +1,6 @@
 # Storage
 
-Where a session lives between requests and across restarts. The library defines four adapter interfaces and four Postgres tables behind them; the host supplies the database and the connection pool. With no adapters given, an agent keeps everything in memory (`storage/adapters/memory.py`).
+Where a session lives between requests and across restarts. The library defines four adapter interfaces and four Postgres tables behind them, and two more tables for the [Claude Code provider](claude-code-provider.md)'s transcripts; the host supplies the database and the connection pool. With no adapters given, an agent keeps everything in memory (`storage/adapters/memory.py`).
 
 The tables and their schema version are part of the [`agent-base` package contract](../infrastructure/packaging-and-release.md): the host's database holds them, and the host's own code reads them.
 
@@ -53,6 +53,19 @@ Nothing is written at the start of a run or per step. A run's progress reaches t
 
 > **Why replayed columns are `JSON`, not `JSONB`:** JSONB re-sorts keys and rewrites some numbers, so a reloaded session would send different bytes: a prompt-cache miss, and invalidated thinking blocks.
 
+## The Claude Code tables
+
+Two tables belong to the [Claude Code provider](claude-code-provider.md#the-two-histories), behind its `TranscriptStore` and `TranscriptLedger` protocols (`storage/pg/transcripts.py`; the in-memory adapters are the reference semantics). A new database gets them only when the host passes their adapters to `ensure_all_schemas`; one upgraded from version 6 gets them through the migration.
+
+| Table | One row is | Key | Written |
+|---|---|---|---|
+| `claude_code_transcripts` | One entry of a Claude Code transcript, as the CLI writes it | `(project_key, session_id, subpath, seq)`; a repeated entry `uuid` under the same key is dropped. `subpath` is `''` for a session's main transcript | As the CLI writes its transcript, through the provider's store |
+| `claude_code_ledger` | A point in the library's history where a model call ended, and the transcript entry holding the same point | `fingerprint`; a point recorded again is overwritten | As each model call ends |
+
+> **Why the library owns these tables:** the provider must serve several hosts with different needs, and tables in the library spare each host building them again.
+
+They are built like the other adapters below: SQL from declared columns, a host's own columns through `extra_columns()`, owner scoping through `principal_columns()` and `for_principal`, and their DDL created by `ensure_all_schemas`. `prune_transcripts(pool, days=...)` is the retention pass: it deletes ledger points older than `days`, then the sessions whose newest entry is older and that no remaining point names. One pass; the host schedules it.
+
 ## The Postgres adapters
 
 `agent_base/storage/pg/`: `PgConfigAdapterBase`, `PgConversationAdapterBase`, `PgRunAdapterBase` and `PgCheckpointAdapterBase`. The host passes its `asyncpg` pool; the adapters borrow it and never close it.
@@ -78,7 +91,7 @@ Some columns are never overwritten by an upsert: `created_at`, the keys, `archiv
 
 ## Schema versioning
 
-`LIBRARY_SCHEMA_VERSION` (currently 6) is recorded in a one-row table, `_agent_base_schema_version`.
+`LIBRARY_SCHEMA_VERSION` (currently 7) is recorded in a one-row table, `_agent_base_schema_version`. Version 7 added the two Claude Code tables, with their base columns only.
 
 `ensure_all_schemas(pool, *adapters)`, called by the host at start-up:
 
@@ -89,7 +102,7 @@ Some columns are never overwritten by an upsert: `created_at`, the keys, `archiv
 | At the current version | Nothing |
 | Stamped above the current version | Nothing. Whether to run against it is the host's decision |
 
-- All four adapters go in one call. On an unstamped database a call with only some of them creates only their tables and stamps the version, after which the others are never created.
+- All the adapters go in one call: the four, and the two transcript adapters when the host uses the Claude Code provider. On an unstamped database a call with only some of them creates only their tables and stamps the version, after which the others are never created.
 - Migrations are forward-only and idempotent (`ADD COLUMN IF NOT EXISTS`). They cover the library's base columns only; a host's extra columns on an existing database are the host's migration.
 
 > **Why a new column must bump `LIBRARY_SCHEMA_VERSION` and ship a migration:** `CREATE TABLE IF NOT EXISTS` does nothing on a database already stamped, and a column once went silently missing on a staging database.
@@ -135,9 +148,9 @@ It counts a run as an error when its `stop_reason` is set and is neither `end_tu
 
 ## Contracts
 
-- **Tables:** `agent_config`, `conversation_history`, `agent_runs`, `agent_checkpoints`, `_agent_base_schema_version`; their base columns; `LIBRARY_SCHEMA_VERSION`.
+- **Tables:** `agent_config`, `conversation_history`, `agent_runs`, `agent_checkpoints`, `claude_code_transcripts`, `claude_code_ledger`, `_agent_base_schema_version`; their base columns; `LIBRARY_SCHEMA_VERSION`.
 - **Interfaces:** `AgentConfigAdapter`, `ConversationAdapter`, `AgentRunAdapter`, `CheckpointAdapter`, `StorageHandles`.
-- **Postgres:** the `Pg*AdapterBase` classes, `ColumnSpec`, `principal_columns`, `create_adapters_from_pool`, `ensure_all_schemas`, `PgAnalyticsReader`.
+- **Postgres:** the `Pg*AdapterBase` classes, `PgTranscriptStore`, `PgTranscriptLedger`, `ColumnSpec`, `principal_columns`, `create_adapters_from_pool`, `ensure_all_schemas`, `prune_transcripts`, `PgAnalyticsReader`.
 - **Entities:** `AgentConfig`, `Conversation`, `PendingToolRelay`, and their stored forms (`serialize_config`, `Conversation.to_dict`).
 
 ## Depends on

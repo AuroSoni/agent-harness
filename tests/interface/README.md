@@ -43,6 +43,7 @@ describes the behaviour the package pins.
 | `finalization/` | `features/answer-finalization.md` | `early_answer_completion`, the finalization journal |
 | `memory/` | `CLAUDE.md` (characters without a file) | memory stores, `MemoryContribution` |
 | `providers/` | `subsystems/providers.md` | `Provider` value, `RetryPolicy`, `make_llm_config` |
+| `claude_code_provider/` | `subsystems/claude-code-provider.md` | `ClaudeCodeProvider`: its parts, steps, errors, resume and fallback, refused calls, tool names; scenarios of a run's life through the CLI (lifecycle, failures, compaction, the common tools) |
 | `core/` | `subsystems/turn-loop.md`, `features/run.md` | `AgentRuntime`, `record_turn`, `ErrorCode` |
 | `pricing_cost/` | `features/billing-a-run.md` | `TurnSettlement`, `SettlementAggregator`, `cost_for_turn` |
 | `python_executors/` | `CLAUDE.md` (characters without a file) | executor interfaces |
