@@ -23,7 +23,9 @@ What the offline specs can't show, and these do:
 - through ``SessionManager``: a frontend tool's pause answered with a ``ToolReply`` on the same process, and after
   the process was lost (a cold resume); fork and reset through checkpoints; a forceful steer mid-stream; three
   sessions over two process slots;
-- the real CLI's transcripts in Postgres, resumed after a cold load (also needs ``AGENT_BASE_PG_TEST_DSN``).
+- the real CLI's transcripts in Postgres, resumed after a cold load (also needs ``AGENT_BASE_PG_TEST_DSN``);
+- a chain of logins: the CLI runs on the login the chain picks, not the one in the host's environment; a login set
+  aside is skipped; a broken login is not a limit (these need the plan's token in ``CLAUDE_CODE_OAUTH_TOKEN``).
 """
 from __future__ import annotations
 
@@ -54,8 +56,9 @@ pytestmark = pytest.mark.skipif(not LIVE, reason="spends the plan's usage: set A
 if LIVE:
     from claude_agent_sdk import ClaudeSDKClient
 
-    from agent_base.providers.claude_code import (ClaudeCodeConfig, ClaudeCodeProvider, MemoryTranscriptLedger,
-                                                  MemoryTranscriptStore, PlanMeter, ProcessSlots)
+    from agent_base.providers.claude_code import (ClaudeCodeConfig, ClaudeCodeLogins, ClaudeCodeProvider,
+                                                  MemoryTranscriptLedger, MemoryTranscriptStore, PlanMeter,
+                                                  ProcessSlots)
     from tests.interface.claude_code_provider._fakes import SCHEMAS, Sink, offline_direct_client
 
 MODEL = os.environ.get("AGENT_BASE_LIVE_CC_MODEL", "claude-haiku-5-5")
@@ -95,7 +98,9 @@ class Live:
     def __init__(self, tmp_path: Path, *, store: Any = None, ledger: Any = None, **config: Any) -> None:
         self.opts: list[Any] = []
         config.setdefault("fallback", "off")
-        self.config = ClaudeCodeConfig(workdir=tmp_path / "cc", slots=ProcessSlots(), meter=PlanMeter(), **config)
+        if "logins" not in config:
+            config["meter"] = PlanMeter()
+        self.config = ClaudeCodeConfig(workdir=tmp_path / "cc", slots=ProcessSlots(), **config)
         self.store = store if store is not None else MemoryTranscriptStore()
         self.ledger = ledger if ledger is not None else MemoryTranscriptLedger()
         self.provider = self.make_provider()
@@ -635,3 +640,45 @@ async def _ledger_points(pool: Any) -> list[tuple]:
         rows = await conn.fetch("SELECT prefix_len, session_id, entry_uuid FROM claude_code_ledger")
     return [(r["prefix_len"], r["session_id"], r["entry_uuid"]) for r in rows]
 
+
+# ── a chain of logins ────────────────────────────────────────────────────────
+BROKEN = "sk-ant-oat01-not-a-real-token"
+
+
+@pytest.fixture
+def plan_token(monkeypatch) -> str:
+    """The plan's token, taken out of the environment: the host's CLAUDE_CODE_OAUTH_TOKEN becomes a broken one, so
+    a process that ran on the inherited login would fail."""
+    token = (os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") or "").strip()
+    if not token:
+        pytest.skip("needs the plan's token in CLAUDE_CODE_OAUTH_TOKEN")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", BROKEN)
+    return token
+
+
+async def test_a_chain_runs_the_cli_on_the_login_it_picks_not_the_hosts(tmp_path, plan_token):
+    live = Live(tmp_path, logins=ClaudeCodeLogins([("PLAN", plan_token)]))
+    turn = await _step(live.provider, [Message.user("Reply with only the word: ready")])
+    assert "ready" in _text(turn.message).lower()
+    assert live.opts[0].env["CLAUDE_CODE_OAUTH_TOKEN"] == plan_token
+    await live.provider.aclose()
+
+
+async def test_a_login_set_aside_is_skipped_for_the_next(tmp_path, plan_token):
+    logins = ClaudeCodeLogins([("FIRST", BROKEN), ("SECOND", plan_token)])
+    logins.set_aside(0, until=time.time() + 600, why="the plan's five_hour limit refused the call")
+    live = Live(tmp_path, logins=logins)
+    turn = await _step(live.provider, [Message.user("Reply with only the word: second")])
+    assert "second" in _text(turn.message).lower()
+    assert [o.env["CLAUDE_CODE_OAUTH_TOKEN"] for o in live.opts] == [plan_token]
+    await live.provider.aclose()
+
+
+async def test_a_broken_login_is_not_a_limit_and_does_not_move_the_session(tmp_path, plan_token):
+    logins = ClaudeCodeLogins([("BROKEN", BROKEN), ("PLAN", plan_token)])
+    live = Live(tmp_path, logins=logins)
+    with pytest.raises(RuntimeError, match="Claude Code could not carry this step") as info:
+        await _step(live.provider, [Message.user("Reply with only the word: no")])
+    assert len(live.opts) == 1 and logins.aside() == {}  # never moved to PLAN
+    assert BROKEN not in str(info.value) and plan_token not in str(info.value)
+    await live.provider.aclose()
