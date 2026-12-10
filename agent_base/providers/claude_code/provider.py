@@ -40,6 +40,14 @@ out, the step fails and the next one goes direct. ``name`` becomes ``anthropic``
 ``agent_config.provider`` keeps the move. With ``fallback="off"`` nothing ever reaches an API key: the step fails
 instead. A summary call (``side_calls()``) falls back for that call only.
 
+**A chain of logins** (``ClaudeCodeConfig.logins``, ``logins.py``) comes before the fallback. Each process runs on
+the first login not set aside. When the plan's limit refuses a call (its rate-limit event ``rejected`` and not carried
+by extra usage, the CLI's ``rate_limit`` error, or HTTP 429), that login is set aside until the window's reset, and
+the session moves to the next login: before anything streamed, the same step runs again on it, resuming the
+transcript in a new process; after frames went out, the step fails and the next one starts on it. Only when every
+login is set aside does the refusal go on to the fallback (or, with ``fallback="off"``, fail the step). A login is
+named by its name, never its token.
+
 **An error the model API reports through Claude Code is not a fallback.** A prompt too long, an overloaded API or a
 bad request fails the step with a typed ``ProviderError``, as on the direct client: an overflow reaches the
 library's compaction (``CONTEXT_OVERFLOW``), and the session stays on Claude Code. The process ends; the run keeps
@@ -97,6 +105,14 @@ _HISTORY_HEADER = ("This conversation continues in a new session. Everything bef
 
 class _Fallback(Exception):
     """Claude Code can't carry this session on; it moves to the direct client."""
+
+
+class _LimitRefused(_Fallback):
+    """The plan's limit refused the call. ``until``: when the window resets (epoch seconds), when Claude Code said."""
+
+    def __init__(self, reason: str, until: float | None = None) -> None:
+        super().__init__(reason)
+        self.until = until
 
 
 class _Cut:
@@ -202,7 +218,8 @@ class ClaudeCodeProvider:
         self.processes_started = 0
         self._slots = config.slots or DEFAULT_SLOTS
         self._level = 0  # 0: a session's own run; 1: its sub-agent; 2: theirs. Each level has its own count
-        self._meter = config.meter or DEFAULT_METER
+        self._meter = config.meter or DEFAULT_METER  # with a chain of logins: the meter of the process's login
+        self._login: int | None = None  # with a chain of logins: the one the open (or last) process runs on
         self._warned: set[str] = set()
         self._side: ClaudeCodeProvider | None = None
         self._parent: ClaudeCodeProvider | None = None  # a summary call's session: whose slot it runs on
@@ -353,7 +370,19 @@ class ClaudeCodeProvider:
             await self.close(keep_slot=not self.one_shot)
             raise
         except (_Fallback, Exception) as e:  # noqa: BLE001
+            logins = self.config.logins
+            if isinstance(e, _LimitRefused) and logins is not None:
+                moved = await self._next_login(e, streamed=streamed["any"])
+                if moved is not None:
+                    if streamed["any"]:
+                        # Frames of this step already reached the client: the step fails, and the next one starts on
+                        # the next login. The session stays on Claude Code.
+                        raise RuntimeError(f"Claude Code could not finish this step: {e}; the next step runs on "
+                                           f"{moved}") from e
+                    return await self.generate_stream(**kw)  # the same step, on the next login
             reason = str(e) or type(e).__name__
+            if isinstance(e, _LimitRefused) and logins is not None:
+                reason = f"{reason}; {logins.all_aside_reason()}"
             if self.config.fallback == "off":
                 # Plan-only operation: never an API key. The step fails, and the next one tries Claude Code again,
                 # from the ledger points this run recorded.
@@ -378,6 +407,25 @@ class ClaudeCodeProvider:
                 # fails as a model failure does; the next one goes to the direct client.
                 raise
             return await self._direct(**kw)
+
+    async def _next_login(self, e: _LimitRefused, *, streamed: bool) -> str | None:
+        """With a chain of logins: set the process's login aside and end the process (the run keeps its slot).
+        Returns the next free login's name, or None when there is none (or no chain): then the refusal goes on to
+        the fallback."""
+        logins, login = self.config.logins, self._login
+        if logins is None or login is None:
+            return None
+        back = logins.set_aside(login, until=e.until, why=str(e))
+        logger.warning("claude_code_login_set_aside", agent_uuid=self._agent_uuid, login=logins.name(login),
+                       until=int(back), reason=str(e)[:300])
+        nxt = logins.pick()
+        if nxt is None:
+            return None
+        await self._await_ledger()
+        await self.close(keep_slot=not self.one_shot)
+        logger.warning("claude_code_login_moved", agent_uuid=self._agent_uuid, from_login=logins.name(login),
+                       to_login=logins.name(nxt), step_retried=not streamed)
+        return logins.name(nxt)
 
     async def _direct(self, **kw: Any) -> Any:
         kw.pop("stored_messages", None)
@@ -613,6 +661,12 @@ class ClaudeCodeProvider:
 
         cfg = self.config
         await self._await_teardowns()  # an earlier process of this provider exits first, giving its slot back
+        token = None
+        if cfg.logins is not None:
+            login = cfg.logins.pick()
+            if login is None:
+                raise _Fallback(cfg.logins.all_aside_reason())
+            self._login, self._meter, token = login, cfg.logins.meter(login), cfg.logins.token(login)
         # A summary call runs on its session's slot. When the session's process is open (a compaction between two
         # steps of a run), that process ends first: the compaction replaces its history anyway, and a history the
         # compaction leaves as it was resumes from the ledger. The slot stays the session's for its next step.
@@ -651,7 +705,7 @@ class ClaudeCodeProvider:
                 hooks={"PreToolUse": [HookMatcher(matcher="|".join(web), hooks=[self._web_hook])]} if web else None,
                 mcp_servers={cfg.server_name: server}, setting_sources=[], strict_mcp_config=True, plugins=[],
                 include_partial_messages=True, max_turns=cfg.max_turns, max_buffer_size=cfg.max_buffer_bytes,
-                env=cli_env(cfg.env_blank_patterns, max_tokens=self._max_tokens),
+                env=cli_env(cfg.env_blank_patterns, max_tokens=self._max_tokens, oauth_token=token),
                 session_store=self.store, session_store_flush="eager",
                 resume=resume, resume_session_at=at, fork_session=fork,
             )
@@ -860,7 +914,9 @@ class ClaudeCodeProvider:
                     if m.message_id and m.uuid:
                         self._msg_uuid[m.message_id] = m.uuid
                         self._uuid_seen.set()
-                    if m.error in FALLBACK_ERRORS:
+                    if m.error == "rate_limit":
+                        await self._events.put(_LimitRefused(f"Claude Code refused the call: {m.error}"))
+                    elif m.error in FALLBACK_ERRORS:
                         await self._events.put(_Fallback(f"Claude Code refused the call: {m.error}"))
                     elif m.error:  # the CLI's own message for a failed call: a cut reply, or the result follows
                         await self._events.put(_Cut(m.error))
@@ -887,7 +943,8 @@ class ClaudeCodeProvider:
                         logger.warning("claude_code_plan_on_overage", window=info.rate_limit_type,
                                        overage=info.overage_status)
                     elif info.status == "rejected":
-                        await self._events.put(_Fallback(f"the plan's {info.rate_limit_type} limit refused the call"))
+                        await self._events.put(_LimitRefused(f"the plan's {info.rate_limit_type} limit refused the call",
+                                                             until=state.until if state is not None else None))
                 elif isinstance(m, SystemMessage) and m.subtype == "init":
                     if m.data.get("apiKeySource") not in (None, "none"):
                         await self._events.put(_Fallback("the CLI reported an API key; it runs on the plan's login only"))
@@ -1198,7 +1255,8 @@ def _result_error(m: Any, last: tuple[str, str] | None) -> Exception:
 
     - the CLI ended the query itself (``error_max_turns``, ``error_during_execution``, …): a fallback;
     - a context too long (``OVERFLOW_REASONS``, HTTP 413, "Prompt is too long"): ``CONTEXT_OVERFLOW``;
-    - the login, billing or the plan's limit (HTTP 401/402/403/429): a fallback;
+    - the plan's limit (``rate_limit``, HTTP 429): the next login, then a fallback;
+    - the login or billing (HTTP 401/402/403): a fallback;
     - an overloaded or failing API (HTTP 5xx, ``server_error``): ``PROVIDER_OVERLOADED``, retriable;
     - anything else the API refused (``invalid_request``, ``unknown``): ``PROVIDER_STATUS``.
     """
@@ -1210,6 +1268,8 @@ def _result_error(m: Any, last: tuple[str, str] | None) -> Exception:
     if reason in OVERFLOW_REASONS or status == 413 or detail.lower().startswith("prompt is too long"):
         return ProviderError(code=ErrorCode.CONTEXT_OVERFLOW, native_code=reason or "prompt_too_long",
                              message=detail, retriable=False)
+    if kind == "rate_limit" or (kind is None and status == 429):
+        return _LimitRefused(f"Claude Code refused the call ({kind or status}): {detail}")
     if kind in FALLBACK_ERRORS or status in _FALLBACK_STATUSES:
         return _Fallback(f"Claude Code refused the call ({kind or status}): {detail}")
     if kind == "server_error" or (status is not None and status >= 500):

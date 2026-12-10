@@ -81,10 +81,11 @@ sequenceDiagram
 
 - **The fallback.** These move the session to the direct client for good:
   - a CLI or login failure: the process ending mid-step, or the CLI ending the query itself, such as at `max_turns` or without a reply;
-  - a refusal from the plan's limit;
+  - a refusal from the plan's limit, once no other login of a [chain](#a-chain-of-logins) is free;
   - no free process slot.
 
   A refusal the plan's extra usage carries (`overage_status` `allowed` or `allowed_warning`) is not one: the call goes on, and the meter (`PlanMeter`) keeps the refusal with its overage state. Before any frame reached a client (always, for a run with no stream attached), the same step runs direct. After frames went out, the step fails and the next one goes direct. The provider's `name` becomes `anthropic`, so the run-start stamp of `agent_config.provider` keeps the move. The host's `on_fallback` hears of each move, its sub-agents' too, with the reason prefixed `sub-agent (level N): `. With `fallback="off"` nothing ever reaches an API key; the step fails instead.
+- **A chain of logins comes before the fallback.** See [below](#a-chain-of-logins).
 - **No step waits for good.** A process that dies ends the step, also while Claude Code runs a web tool. An abort ends that wait too, and ends a step while the CLI sends nothing at all (a silent model call, the CLI's own retry), as a call cancelled before its first block. An abort or a run's end never waits for a ledger point the closed process can't name.
 - **An error from the model API is not a fallback.** When the API fails a call, the CLI reports it in the query's result (`is_error`, `terminal_reason`, `api_error_status`), and the step fails with a typed `ProviderError`, as on the direct client. The session stays on Claude Code, with either `fallback` setting; the process ends, and the run keeps its slot.
 
@@ -131,6 +132,18 @@ The processes a host runs at once are bounded by the sum of the counts its sessi
 
 A steer closes the process of the run it replaces. The new run's process resumes from the ledger, and the cut-off reply goes in as text, by the path an abort mid-stream already takes. See [Abort and steer](../features/abort-and-steer.md).
 
+### A chain of logins
+
+A host may give the provider several plan logins, in order, as a `ClaudeCodeLogins` (`providers/claude_code/logins.py`) in `ClaudeCodeConfig.logins`. Without one, the CLI runs on the login in the host's environment, as before.
+
+- **A process runs on the first login not set aside,** chosen when it starts: at a run's first model call, or a summary call's. Its token reaches the CLI only as `CLAUDE_CODE_OAUTH_TOKEN` in the process's environment. A run already going keeps its login until that login is refused.
+- **A limit sets the login aside.** A limit is the plan's rate-limit event `rejected` (not carried by extra usage), the CLI's own `rate_limit` error, or HTTP 429. The login is set aside until the window's reset time from the event, or for the meter's hold (10 minutes) without one. A later refusal never shortens it. A refused login or a billing error is not a limit: it goes to the fallback as before.
+- **The session moves to the next login.** Before any frame reached a client, the same step runs again on it: the transcript resumes in a new process, and the run keeps its slot. After frames went out, the step fails, and the next step starts on the next login. Either way the session stays on Claude Code. Only when every login is set aside does the refusal go to the fallback, or fail the step with `fallback="off"`. The reason then names each login and when it comes back. A process about to start while every login is set aside starts none and does the same.
+- **A login comes back when its window resets,** so the next process takes the first login again.
+- **One chain is shared** by every provider whose config holds it: a host's sessions, their sub-agents and compaction's summary calls.
+- **Each login has its own meter** (`meter_factory`), so one account's windows never stand for another's. A chain and the config's `meter` are not given together.
+- **A login is named, never shown.** Logs (`claude_code_login_set_aside`, `claude_code_login_moved`), errors and the chain's `repr` name a login by the name the host gave it. The chain refuses two logins with one token, naming them. Two tokens of one account share its limits, so a chain helps only across accounts.
+
 ## Configuration
 
 ```python
@@ -149,6 +162,7 @@ ClaudeCodeConfig(
     ledger_wait_s: float = 30.0,         # how long a run's end waits for its ledger points
     slots: ProcessSlots | None = None,   # None: the process-wide one
     meter: PlanMeter | None = None,      # None: the process-wide one
+    logins: ClaudeCodeLogins | None = None,  # None: the login in the host's environment
 )
 ```
 
@@ -161,6 +175,7 @@ ClaudeCodeConfig(
 | Fingerprint of a history prefix | `providers/claude_code/fingerprint.py` | — |
 | Transcript store and ledger | Protocols, in-memory adapters, and [Postgres adapters with their two tables](storage.md#the-claude-code-tables) | Its pool, its principal, its own columns |
 | Process slots, the plan's meter | Objects in `ClaudeCodeConfig`, with process-wide defaults | Routing new sessions while the meter warns, if it wants to |
+| A chain of logins | `ClaudeCodeLogins`: the order, setting a login aside, its meter | The logins, their names, a meter factory |
 | Web tools | Limits taken from `llm_config.server_tools` (`max_uses`); a `url_guard` with a default public-address guard | Its own guard, if it has one |
 | The CLI's environment | A default set of secret-looking name patterns | Extra patterns |
 | Process life | The runtime calls `end_run` and `aclose` | — |
@@ -210,4 +225,4 @@ Part of the [`agent-base` package contract](../infrastructure/packaging-and-rele
   The transcript format is internal to the CLI, so a bump re-runs the fingerprint, resume and recovery specs.
 - **MCP Python SDK below 2:** `mcp.server.lowlevel.server.request_ctx`, read inside a tool handler. Under `mcp` 2 the lookup fails to import, and every tool call would return "could not be matched to the step".
 - **Anthropic Python SDK:** the beta stream accumulator (`anthropic.lib.streaming._beta_messages.accumulate_event`), to build the response from Claude Code's raw events.
-- **A claude.ai plan's login, for the CLI:** the host supplies it, as `CLAUDE_CODE_OAUTH_TOKEN` or a local sign-in. The fallback's direct client uses the host's API key, as `AnthropicProvider` always does. See [External services](../infrastructure/external-services.md).
+- **A claude.ai plan's login, for the CLI:** the host supplies it, as `CLAUDE_CODE_OAUTH_TOKEN`, a local sign-in, or a [chain of logins](#a-chain-of-logins). The fallback's direct client uses the host's API key, as `AnthropicProvider` always does. See [External services](../infrastructure/external-services.md).

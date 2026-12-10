@@ -13,9 +13,10 @@ A claude.ai plan's login may not be used in a third-party product without Anthro
 SDK overview); the host decides which login the CLI runs on.
 """
 
-from .config import (CLI_ENV, DEFAULT_SECRET_PATTERNS, KEEP_ENV, ClaudeCodeConfig, ClaudeCodeConfigError,
-                     check_llm_config, cli_env, web_tools_for)
+from .config import (CLI_ENV, DEFAULT_SECRET_PATTERNS, KEEP_ENV, OAUTH_TOKEN_ENV, ClaudeCodeConfig,
+                     ClaudeCodeConfigError, check_llm_config, cli_env, web_tools_for)
 from .fingerprint import message_hash, prefix_fingerprints
+from .logins import ClaudeCodeLogins
 from .meter import DEFAULT_METER, LimitState, PlanMeter
 from .provider import ClaudeCodeProvider, prune_prompt_files
 from .slots import DEFAULT_SLOTS, ProcessSlots
@@ -27,6 +28,7 @@ __all__ = [
     "CLI_ENV",
     "ClaudeCodeConfig",
     "ClaudeCodeConfigError",
+    "ClaudeCodeLogins",
     "ClaudeCodeProvider",
     "DEFAULT_METER",
     "DEFAULT_SECRET_PATTERNS",
@@ -35,6 +37,7 @@ __all__ = [
     "LimitState",
     "MemoryTranscriptLedger",
     "MemoryTranscriptStore",
+    "OAUTH_TOKEN_ENV",
     "PlanMeter",
     "ProcessSlots",
     "SessionKey",

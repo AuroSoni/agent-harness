@@ -39,7 +39,7 @@ The library reads almost nothing from the environment itself.
 | `S3_ENDPOINT_URL` | `S3Settings.from_env`, for S3-compatible stores |
 | A bucket variable the host names | `S3Settings.from_env(bucket_var=...)` |
 | `ANTHROPIC_API_KEY`, provider keys, AWS credentials, the E2B key | The respective SDKs, not the library |
-| `CLAUDE_CODE_OAUTH_TOKEN` | Claude Code's CLI, for the plan's login |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Claude Code's CLI, for the plan's login. With a [chain of logins](../subsystems/claude-code-provider.md#a-chain-of-logins), the provider sets it to the login a process runs on |
 
 `.env.example` at the repo root lists the conventional names.
 

@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
+    from .logins import ClaudeCodeLogins
     from .meter import PlanMeter
     from .slots import ProcessSlots
     from .url_guard import UrlGuard
@@ -35,8 +36,10 @@ if TYPE_CHECKING:
 DEFAULT_SECRET_PATTERNS: tuple[str, ...] = (
     "KEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD", "CREDENTIAL", "DSN", "DATABASE_", "^AWS_", "^E2B_",
 )
-#: The one secret the CLI needs: the plan's long-lived login (``claude setup-token``).
-KEEP_ENV: frozenset[str] = frozenset({"CLAUDE_CODE_OAUTH_TOKEN"})
+#: The one secret the CLI needs: the plan's long-lived login (``claude setup-token``). With a chain of logins
+#: (``ClaudeCodeConfig.logins``) the provider sets it to the login the process runs on.
+OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+KEEP_ENV: frozenset[str] = frozenset({OAUTH_TOKEN_ENV})
 #: Claude Code's own limits lifted, and its own compaction and memory off, so the library's history and tools
 #: are what the model sees.
 CLI_ENV: dict[str, str] = {
@@ -85,6 +88,10 @@ class ClaudeCodeConfig:
         max_turns: Claude Code's own turn limit, kept above the library's step limit so the library's holds.
         ledger_wait_s: How long the end of a run waits for its ledger points to be recorded.
         slots, meter: Shared state; None is the process-wide default.
+        logins: A chain of plan logins (:class:`~agent_base.providers.claude_code.ClaudeCodeLogins`): each process
+            runs on the first login not set aside, and a limit moves the session to the next. Each login has its
+            own meter, so ``meter`` is not given with it. None: the CLI runs on the login in the host's
+            environment, as ever.
     """
 
     workdir: Path | str
@@ -101,6 +108,7 @@ class ClaudeCodeConfig:
     ledger_wait_s: float = 30.0
     slots: "ProcessSlots | None" = field(default=None, compare=False)
     meter: "PlanMeter | None" = field(default=None, compare=False)
+    logins: "ClaudeCodeLogins | None" = field(default=None, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "workdir", Path(self.workdir).resolve())
@@ -112,20 +120,26 @@ class ClaudeCodeConfig:
             raise ValueError("max_processes must be at least 1")
         if self.max_child_processes < 1:
             raise ValueError("max_child_processes must be at least 1")
+        if self.logins is not None and self.meter is not None:
+            raise ValueError("a login chain keeps a meter per login: give its meter_factory, not meter")
 
     @property
     def tool_prefix(self) -> str:
         return f"mcp__{self.server_name}__"
 
 
-def cli_env(patterns: tuple[str, ...] = DEFAULT_SECRET_PATTERNS, *, max_tokens: int | None = None) -> dict[str, str]:
+def cli_env(patterns: tuple[str, ...] = DEFAULT_SECRET_PATTERNS, *, max_tokens: int | None = None,
+            oauth_token: str | None = None) -> dict[str, str]:
     """The CLI's environment overrides: every variable of this process whose name matches ``patterns`` blanked
-    (the CLI inherits the rest), no API key (the plan's login only), and Claude Code's own limits lifted."""
+    (the CLI inherits the rest), no API key (the plan's login only), and Claude Code's own limits lifted.
+    ``oauth_token``: the login the process runs on, in place of the one in this process's environment."""
     secret = re.compile("|".join(f"(?:{p})" for p in patterns), re.I) if patterns else None
     blank = {k: "" for k in os.environ if secret is not None and secret.search(k) and k not in KEEP_ENV}
     env = {**blank, "ANTHROPIC_API_KEY": "", **CLI_ENV}
     if max_tokens:
         env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(max_tokens)
+    if oauth_token:
+        env[OAUTH_TOKEN_ENV] = oauth_token
     return env
 
 
@@ -170,6 +184,6 @@ def check_llm_config(llm_config: Any) -> list[str]:
 
 
 __all__ = [
-    "CLI_ENV", "ClaudeCodeConfig", "ClaudeCodeConfigError", "DEFAULT_SECRET_PATTERNS", "KEEP_ENV",
+    "CLI_ENV", "ClaudeCodeConfig", "ClaudeCodeConfigError", "DEFAULT_SECRET_PATTERNS", "KEEP_ENV", "OAUTH_TOKEN_ENV",
     "WEB_TOOLS", "check_llm_config", "cli_env", "web_tools_for",
 ]
