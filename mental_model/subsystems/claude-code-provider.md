@@ -42,8 +42,8 @@ sequenceDiagram
 
 **What the process is given:**
 
-- the system prompt, as a file in one working folder, with a note on the tools' names after it (below);
-- the library's tool schemas, as tools of an in-process MCP server;
+- the system prompt, as a file in one working folder: a note on the tools' names, then the host's prompt with each tool named in full (below);
+- the library's tool schemas, as tools of an in-process MCP server, their descriptions naming each tool in full (below);
 - no Claude Code tools but `WebSearch` and `WebFetch`, and a permission callback that refuses anything else;
 - no settings files, `CLAUDE.md` files, plugins, auto-compaction or auto memory. Auto memory is switched off by `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` in `CLI_ENV`: no settings file turns it off, and Claude Code would keep it per project folder, which is the one working folder every process shares. The host's memory is the only one;
 - an environment with secret-looking variables blanked (`env_blank_patterns`) and `ANTHROPIC_API_KEY` empty, so the CLI runs on the plan's login only.
@@ -56,10 +56,14 @@ sequenceDiagram
 - **Only a call Claude Code holds reaches the turn loop.** Claude Code lists the library's tools as `mcp__<server>__<tool>`, and a call to one of the tools the process was given is the only kind the loop runs, with the prefix stripped. Claude Code answers every other call itself, and the step records it as Claude Code's own, as it records the web tools: a server-tool call and its result.
   - A call by a tool's bare name (`set_cell` for `mcp__agent_base__set_cell`), or to any tool the process doesn't hold, is one Claude Code refuses: it returns `No such tool available` without calling a handler, and makes its next model call at once. The step keeps the refused call with that error, as the CLI's transcript has it, and folds the next model call in, where the model usually retries by the full name. So the loop runs the call once, and a frontend tool's client is asked once.
   - A reply that holds a refused call and a call Claude Code holds ends the step there, as any tool call does; the loop runs the held one.
-- **The model is told the names its tools are held under.** A host's prompt names its tools bare, and each call by a bare name costs a model call: Claude Code's refusal, then the retry. So the process's system prompt is the host's, then one paragraph: the tools are held by the MCP server `<server>`, so each name starts with `mcp__<server>__`, and a tool the instructions or a tool's result name without that prefix, such as `<example>`, is called by its full name. The example is the first tool, by name, that the host's prompt names; else the first tool by name.
-  - The note depends only on the server name and the tool names, never their order. So every process of a session (each run's, a cold load's) is given the same bytes, and the note restarts nothing. Claude Code's transcript doesn't hold the system prompt, so a resume doesn't see it.
-  - A process with no tools (compaction's summary) gets the host's prompt as it is. A sub-agent on Claude Code gets the note for its own tools.
-  - The note is Claude Code's alone. The library's history keeps the host's prompt, and so does the direct client after a fallback.
+- **The model is given the names its tools are held under.** A host's prompt and tool descriptions name its tools bare, and each call by a bare name costs a model call: Claude Code's refusal, then the retry. So the process reads them by their full names:
+  - **A tool named in its own code span is named in full.** In the host's system prompt, in each tool's description, and in every `description` in its input schema, a code span that is exactly one of the process's tool names (`` `set_cell` ``) becomes `` `mcp__<server>__set_cell` `` (`_held_text`). Nothing else changes: a name inside a longer span (`` `set_cell(a, b)` ``), part of a path, inside a fenced block, in a double-backtick span or in plain text, and no property name. Plain text is left because a tool may be named by a word (`view`), which can't be told from the word. So a host names a tool in its own code span.
+  - **A note comes first,** before the host's prompt: the tools are held by the MCP server `<server>`, so each name starts with `mcp__<server>__`, and a tool the instructions or a tool's result name without that prefix, such as `<example>`, is called by its full name. The example is the first tool, by name, that the host's prompt names; else the first tool by name. The note covers what the rewrite doesn't reach: plain text, fenced examples and tool results, which are never rewritten.
+  - Both depend only on the text, the server name and the tool names, never their order. So every process of a session (each run's, a cold load's) is given the same bytes, and neither restarts anything: a process is restarted on the host's prompt and tools, as the host gave them. Claude Code's transcript doesn't hold the system prompt, so a resume doesn't see it.
+  - A process with no tools (compaction's summary) gets the host's prompt as it is. A sub-agent on Claude Code gets both for its own tools.
+  - Both are Claude Code's alone. The library's history keeps the host's prompt, and so does the direct client after a fallback, with the host's tool schemas.
+
+  > **Why the full names in the text, not only a note:** with the note alone, at the end of the prompt, about one Claude Code run in twelve still had a refused call, and a refused call beside a held one in a reply can make the model send the held one again. The slip "can cause discrepancies", and Saanvi asked for the fix needed "to make it fullproof" (15 Dec 2026). The one rule, a code span, was Saanvi's choice over also rewriting plain names that contain an underscore.
 
 ### Processes and slots
 
@@ -210,6 +214,7 @@ Part of the [`agent-base` package contract](../infrastructure/packaging-and-rele
 
 - **Public names**, among them, from `agent_base.providers.claude_code`: `ClaudeCodeProvider`, `ClaudeCodeConfig`, `ClaudeCodeConfigError`, `TranscriptStore`, `TranscriptLedger`, `MemoryTranscriptStore`, `MemoryTranscriptLedger`, `ProcessSlots`, `PlanMeter`, `UrlGuard`, `public_url_guard`, `make_public_url_guard`, `CLI_ENV`, `cli_env`, `DEFAULT_SECRET_PATTERNS`, `prune_prompt_files`; from `agent_base.storage.pg`: `PgTranscriptStore`, `PgTranscriptLedger`, `prune_transcripts`. Not registered in `PROVIDERS`, like the other providers.
 - **`agent_config.provider`** records the transport a session last ran on (`claude_code`, or `anthropic` after a fallback). A host that picks the provider for a session it loads reads it there.
+- **A host names a tool in its own code span** (`` `set_cell` ``) in its system prompt and tool descriptions, so a Claude Code process reads it by its full name ([Tool calls](#tool-calls)). A tool named any other way reaches the model bare, with the note's instruction only.
 - **`message.provider`** on each step is `claude_code` for a step Claude Code carried, and `raw_usage.cache_creation` keeps the 1-hour / 5-minute split, so a pricing policy can price the two transports differently.
 - **The specs:** `tests/interface/claude_code_provider/`, offline, against a scripted stand-in for the CLI that calls tools through the real in-process MCP server; `tests/integration/providers/claude_code/`, against the real CLI on the plan's login (`AGENT_BASE_LIVE_CLAUDE_CODE=1`); `tests/integration/storage/`, the two tables on a real Postgres (`AGENT_BASE_PG_TEST_DSN`).
 
