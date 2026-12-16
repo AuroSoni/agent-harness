@@ -24,10 +24,13 @@ settles; it calls ``generate_stream`` once per step with the full history, as it
   turn loop. Claude Code refuses any other name ("No such tool available", without calling a handler) and makes its
   next model call at once; the step records the refused call as Claude Code's own, with that error, as its
   transcript has it, and folds the next model call in. The loop never runs a call Claude Code refused.
-- So the process's system prompt is the host's with a note after it: the library's tools are held as
-  ``mcp__<server>__<tool>``, and a tool the instructions or a result name bare is called by that full name. The
-  note depends only on the server and the tool names, so a session's processes get the same bytes; the library's
-  history, and the direct client, keep the host's prompt.
+- So the process is given the library's tools by the names it holds them under. In the host's system prompt and
+  its tools' descriptions, a code span that is exactly one of the process's tool names (`` `multiply` ``) becomes
+  that tool's full name (`` `mcp__<server>__multiply` ``); a name in a longer span, a path, a fenced block or plain
+  text is left as it is. A note before the prompt says the tools are held as ``mcp__<server>__<tool>``, and that a
+  tool named bare elsewhere (plain text, a result) is called by its full name. Both depend only on the text, the
+  server and the tool names, so a session's processes get the same bytes; the library's history, and the direct
+  client, keep the host's text.
 
 **After a compaction** (``history_replaced``) the process closes, and the next step starts a fresh session with
 the compacted history as text; that step's ledger point covers the compacted history from then on. Compaction's
@@ -749,9 +752,11 @@ class ClaudeCodeProvider:
     def _mcp_tools(self, tool_schemas: list) -> list:
         from claude_agent_sdk import SdkMcpTool, ToolAnnotations
 
+        prefix, names = self.config.tool_prefix, frozenset(s.name for s in tool_schemas)
         tools = []
         for s in tool_schemas:
-            schema = dict(s.input_schema or {})
+            # Each tool named in its own code span, in the description and the schema's, by its full name.
+            schema = _held_schema(dict(s.input_schema or {}), prefix, names)
             schema.setdefault("type", "object")
             schema.setdefault("properties", {})
 
@@ -762,7 +767,8 @@ class ClaudeCodeProvider:
             # says it is read-only. Otherwise a library call that comes before a WebFetch in one reply is answered
             # before WebFetch runs, while the step waits for WebFetch's result before it registers that call: each
             # waits on the other. The loop runs the tools, so this changes only how Claude Code schedules the calls.
-            tools.append(SdkMcpTool(name=s.name, description=s.description or "", input_schema=schema,
+            tools.append(SdkMcpTool(name=s.name, description=_held_text(s.description or "", prefix, names),
+                                    input_schema=schema,
                                     handler=handler, annotations=ToolAnnotations(
                                         readOnlyHint=True, maxResultSizeChars=MAX_RESULT_CHARS)))
         return tools
@@ -1217,11 +1223,12 @@ def prune_prompt_files(workdir: Path | str, *, days: int) -> int:
 
 
 def _with_held_names(system_prompt: str, server_name: str, tool_names: list[str]) -> str:
-    """The system prompt a Claude Code process is given: the host's, then a note that the library's tools are held
-    as ``mcp__<server>__<tool>``, with one tool as the example (the first, by name, that the prompt names; else the
-    first by name). The host's prompt names its tools bare, and a model that calls a bare name gets Claude Code's
-    "No such tool available" and a model call spent. The note depends only on the server and the tool names, never
-    their order, so a session's processes get the same bytes. No tools, no note."""
+    """The system prompt a Claude Code process is given: a note that the library's tools are held as
+    ``mcp__<server>__<tool>``, with one tool as the example (the first, by name, that the host's prompt names; else
+    the first by name), then the host's prompt with each tool named in its own code span by its full name
+    (``_held_text``). The host's prompt names its tools bare, and a model that calls a bare name gets Claude Code's
+    "No such tool available" and a model call spent. Both depend only on the prompt, the server and the tool names,
+    never their order, so a session's processes get the same bytes. No tools, no note and no rewrite."""
     if not tool_names:
         return system_prompt
     names = sorted(set(tool_names))
@@ -1230,7 +1237,48 @@ def _with_held_names(system_prompt: str, server_name: str, tool_names: list[str]
     note = (f"The tools these instructions describe are held by the MCP server `{server_name}`, so each one's name "
             f"starts with `{prefix}`. Where the instructions or a tool's result name one of them without that "
             f"prefix, such as `{example}`, call it by its full name, `{prefix}{example}`.")
-    return f"{system_prompt}\n\n{note}" if system_prompt else note
+    held = _held_text(system_prompt, prefix, frozenset(names))
+    return f"{note}\n\n{held}" if held else note
+
+
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+
+
+def _held_text(text: str, prefix: str, names: frozenset[str]) -> str:
+    """Host text as a Claude Code process is given it: a code span that is exactly one of the process's tool names
+    (`` `multiply` ``) becomes that tool's full name (`` `mcp__agent_base__multiply` ``). Nothing else changes: a
+    name inside a longer span (`` `multiply(2, 3)` ``), part of a path, inside a fenced block, or in plain text,
+    where a tool named by a word (``view``) can't be told from the word. A host names a tool in its own code span."""
+    if not text or not names or "`" not in text:
+        return text
+    out, fence = [], None
+    for line in text.split("\n"):
+        opening = _FENCE.match(line)
+        if fence is not None:  # inside a fenced block: as it is, until its closing fence
+            if opening and opening.group(1)[0] == fence[0] and len(opening.group(1)) >= len(fence) \
+                    and not line.strip().lstrip(fence[0]):
+                fence = None
+            out.append(line)
+        elif opening:
+            fence = opening.group(1)
+            out.append(line)
+        else:
+            out.append(_CODE_SPAN.sub(
+                lambda m: f"`{prefix}{m.group(2)}`" if m.group(1) == "`" and m.group(2) in names else m.group(0),
+                line))
+    return "\n".join(out)
+
+
+def _held_schema(schema: Any, prefix: str, names: frozenset[str]) -> Any:
+    """A tool's input schema as Claude Code is given it: every ``description`` string, at any depth, through
+    ``_held_text``. Property names, and every other value, are kept."""
+    if isinstance(schema, dict):
+        return {k: _held_text(v, prefix, names) if k == "description" and isinstance(v, str)
+                else _held_schema(v, prefix, names) for k, v in schema.items()}
+    if isinstance(schema, list):
+        return [_held_schema(v, prefix, names) for v in schema]
+    return schema
 
 
 def _is_prompt(m: Any) -> bool:
