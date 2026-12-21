@@ -145,7 +145,7 @@ _CONFIG_COLUMNS: list[tuple[str, str, Callable[[AgentConfig], Any]]] = [
     ("conversation_log", "JSONB",
      lambda c: to_jsonb(c.conversation_log.to_dict())),
     ("tool_schemas", "JSON",
-     lambda c: to_jsonb([dataclasses.asdict(ts) for ts in c.tool_schemas])),
+     lambda c: to_jsonb([ts.stored() for ts in c.tool_schemas])),
     ("tool_names", "TEXT[]", lambda c: c.tool_names),
     ("llm_config", "JSON", lambda c: to_jsonb(c.llm_config.to_dict())),
     ("formatter", "TEXT", lambda c: c.formatter),

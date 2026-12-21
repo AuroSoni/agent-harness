@@ -61,6 +61,63 @@ _OVERFLOW_PHRASES = ("prompt is too long", "input is too long for requested mode
                      "context window", "request_too_large")
 
 
+#: The tool search the request carries while any tool is deferred: BM25, natural-language queries. A request
+#: whose server tools already hold a tool search keeps that one.
+TOOL_SEARCH_TOOL: dict[str, Any] = {"type": "tool_search_tool_bm25_20251119", "name": "tool_search_tool_bm25"}
+#: What the model reads of a tool its history found through a search but that the request no longer carries.
+GONE_TOOL_DESCRIPTION = "This tool is no longer available in this conversation."
+
+
+def _referenced_tool_names(messages: list[dict[str, Any]]) -> list[str]:
+    """Every tool a search in the history returned, in order: the ``tool_reference`` entries of the server's
+    ``tool_search_tool_result`` blocks, and those a client tool returned in a ``tool_result``."""
+    names: list[str] = []
+    for msg in messages:
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            kind = block.get("type")
+            if kind == "tool_search_tool_result":
+                result = block.get("content")
+                refs = result.get("tool_references") if isinstance(result, dict) else None
+            elif kind == "tool_result" and isinstance(block.get("content"), list):
+                refs = block["content"]
+            else:
+                continue
+            for ref in refs or []:
+                if isinstance(ref, dict) and ref.get("type") == "tool_reference" and ref.get("tool_name"):
+                    names.append(str(ref["tool_name"]))
+    return names
+
+
+def _tools_for_deferral(
+    tools: list[dict[str, Any]], messages: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """``tools`` as the request needs them once deferral is in play.
+
+    - A tool the history found through a search must be in the request, or the API refuses it (``Tool reference
+      ... not found``). One that is no longer sent, such as a detached connector's, comes back as a deferred
+      stand-in whose description says it is gone; a call to it fails as an unknown tool. The history itself is
+      never rewritten, so the cached prefix stays as it was.
+    - While any tool is deferred the request carries a tool search, the one its server tools name or BM25.
+    """
+    have = {t.get("name") for t in tools if t.get("name")}
+    out = list(tools)
+    for name in dict.fromkeys(_referenced_tool_names(messages)):
+        if name not in have:
+            out.append({"name": name, "description": GONE_TOOL_DESCRIPTION,
+                        "input_schema": {"type": "object", "properties": {}}, "defer_loading": True})
+            have.add(name)
+    if any(t.get("defer_loading") for t in out) and not any(
+        str(t.get("type", "")).startswith("tool_search_tool") for t in out
+    ):
+        out.append(dict(TOOL_SEARCH_TOOL))
+    return out
+
+
 def _apply_cache_control(
     messages: list[dict[str, Any]],
     system: str | None,
@@ -343,6 +400,7 @@ class AnthropicProvider(Provider):
             combined_tools.extend(tool_schemas)
         if llm_config and llm_config.server_tools:
             combined_tools.extend(llm_config.server_tools)
+        combined_tools = _tools_for_deferral(combined_tools, wire_messages)
         if combined_tools:
             request_params["tools"] = combined_tools
 

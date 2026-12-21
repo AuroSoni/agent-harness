@@ -84,6 +84,11 @@ from .url_guard import public_url_guard
 logger = get_logger(__name__)
 
 CC_WEB_TOOLS: tuple[str, ...] = tuple(WEB_TOOLS.values())
+#: Claude Code's own tool that finds deferred tools. A process has it only when some of its tools are deferred.
+CC_TOOL_SEARCH = "ToolSearch"
+#: The ``_meta`` key that keeps one MCP tool loaded while Claude Code's tool search defers the others.
+ALWAYS_LOAD_META = "anthropic/alwaysLoad"
+_ALWAYS_LOAD_ATTR = "_agent_base_always_load"
 FALLBACK_ERRORS = {"rate_limit", "authentication_failed", "billing_error"}
 _FALLBACK_STATUSES = {401, 402, 403, 429}
 #: The CLI's terminal reasons for a context too long for the model. Its own compaction is off (``CLI_ENV``), so it
@@ -693,22 +698,32 @@ class ClaudeCodeProvider:
             self._prompt_file.write_text(_with_held_names(system_prompt, cfg.server_name, names), encoding="utf-8")
             self._web_limits = {} if self.one_shot else web_tools_for(llm_config, cfg.web_tools)
             web = list(self._web_limits)
+            # Deferred tools: Claude Code's tool search on, every other tool kept loaded. Without the SDK hook that
+            # marks a tool to keep, the search would defer all of them, so then nothing is deferred.
+            deferred = [s.name for s in tool_schemas if getattr(s, "defer_loading", False)]
+            searching = bool(deferred) and _install_always_load()
+            if deferred and not searching:
+                logger.warning("claude_code_tool_search_unavailable", agent_uuid=self._agent_uuid,
+                               deferred=len(deferred))
+            own = web + ([CC_TOOL_SEARCH] if searching else [])
 
             async def policy(name: str, tool_input: Any, context: Any) -> Any:
-                if name.startswith(prefix) or name in web:
+                if name.startswith(prefix) or name in own:
                     return PermissionResultAllow()
                 return PermissionResultDeny(message=f"{name} is not available in this environment.")
 
             self._held = frozenset(prefix + n for n in names)
-            server = create_sdk_mcp_server(name=cfg.server_name, version="1.0.0", tools=self._mcp_tools(tool_schemas))
+            server = create_sdk_mcp_server(name=cfg.server_name, version="1.0.0",
+                                           tools=self._mcp_tools(tool_schemas, searching=searching))
             opts = ClaudeAgentOptions(
                 model=model, effort=getattr(llm_config, "effort", None), cwd=str(cfg.workdir),
                 system_prompt={"type": "file", "path": str(self._prompt_file)},
-                tools=web, allowed_tools=[prefix + n for n in names] + web, can_use_tool=policy,
+                tools=own, allowed_tools=[prefix + n for n in names] + own, can_use_tool=policy,
                 hooks={"PreToolUse": [HookMatcher(matcher="|".join(web), hooks=[self._web_hook])]} if web else None,
                 mcp_servers={cfg.server_name: server}, setting_sources=[], strict_mcp_config=True, plugins=[],
                 include_partial_messages=True, max_turns=cfg.max_turns, max_buffer_size=cfg.max_buffer_bytes,
-                env=cli_env(cfg.env_blank_patterns, max_tokens=self._max_tokens, oauth_token=token),
+                env=cli_env(cfg.env_blank_patterns, max_tokens=self._max_tokens, oauth_token=token,
+                            tool_search=searching),
                 session_store=self.store, session_store_flush="eager",
                 resume=resume, resume_session_at=at, fork_session=fork,
             )
@@ -749,7 +764,9 @@ class ClaudeCodeProvider:
         self._web_uses[name] = used + 1
         return {}
 
-    def _mcp_tools(self, tool_schemas: list) -> list:
+    def _mcp_tools(self, tool_schemas: list, *, searching: bool = False) -> list:
+        """The library's tools as the in-process server lists them. ``searching``: Claude Code's tool search is on,
+        so each tool that is not deferred carries the hint that keeps it loaded."""
         from claude_agent_sdk import SdkMcpTool, ToolAnnotations
 
         prefix, names = self.config.tool_prefix, frozenset(s.name for s in tool_schemas)
@@ -767,10 +784,13 @@ class ClaudeCodeProvider:
             # says it is read-only. Otherwise a library call that comes before a WebFetch in one reply is answered
             # before WebFetch runs, while the step waits for WebFetch's result before it registers that call: each
             # waits on the other. The loop runs the tools, so this changes only how Claude Code schedules the calls.
-            tools.append(SdkMcpTool(name=s.name, description=_held_text(s.description or "", prefix, names),
-                                    input_schema=schema,
-                                    handler=handler, annotations=ToolAnnotations(
-                                        readOnlyHint=True, maxResultSizeChars=MAX_RESULT_CHARS)))
+            held = SdkMcpTool(name=s.name, description=_held_text(s.description or "", prefix, names),
+                              input_schema=schema,
+                              handler=handler, annotations=ToolAnnotations(
+                                  readOnlyHint=True, maxResultSizeChars=MAX_RESULT_CHARS))
+            if searching and not getattr(s, "defer_loading", False):
+                setattr(held, _ALWAYS_LOAD_ATTR, True)
+            tools.append(held)
         return tools
 
     async def _handle(self, name: str, args: dict) -> dict:
@@ -935,7 +955,7 @@ class ClaudeCodeProvider:
                         if isinstance(b, ToolResultBlock) and b.tool_use_id in self._cc_ids:
                             c = b.content
                             text = c if isinstance(c, str) else "\n".join(
-                                x.get("text", "") for x in (c or []) if isinstance(x, dict))
+                                _own_result_text(x, self.config.tool_prefix) for x in (c or []) if isinstance(x, dict))
                             self._cc_results[b.tool_use_id] = (text, bool(b.is_error))
                     self._cc_arrived.set()
                 elif isinstance(m, RateLimitEvent):
@@ -1088,7 +1108,7 @@ class ClaudeCodeProvider:
                         # with the result Claude Code gave; the loop never runs it.
                         typed.content_block.type = "server_tool_use"
                         cc_ids[typed.content_block.id] = name
-                        if name not in CC_WEB_TOOLS:
+                        if name not in CC_WEB_TOOLS and name != CC_TOOL_SEARCH:
                             logger.info("claude_code_call_refused", agent_uuid=agent_uuid, tool=name)
                 snapshot = accumulate_event(event=typed, current_snapshot=snapshot, request_headers=httpx.Headers())
                 if typed.type not in _NO_FRAME and not isinstance(sink, _NullSink):
@@ -1289,9 +1309,46 @@ def _is_prompt(m: Any) -> bool:
 
 
 def _process_key(system_prompt: str | None, tool_schemas: list) -> str:
-    """What a run's process was started with: the system prompt and the tools as the model sees them."""
-    tools = sorted(([s.name, s.description or "", s.input_schema or {}] for s in tool_schemas), key=lambda t: t[0])
+    """What a run's process was started with: the system prompt and the tools as the model sees them, a deferred
+    tool marked as such (a key with nothing deferred is as it was before deferral)."""
+    tools = sorted(([s.name, s.description or "", s.input_schema or {}]
+                    + ([True] if getattr(s, "defer_loading", False) else []) for s in tool_schemas),
+                   key=lambda t: t[0])
     return _canon([system_prompt or "", tools])
+
+
+def _install_always_load() -> bool:
+    """Teach the SDK's in-process MCP server to send :data:`ALWAYS_LOAD_META` in the ``_meta`` of a tool marked to
+    stay loaded. The SDK builds each tool's ``_meta`` in ``_build_meta``, from ``maxResultSizeChars`` alone; this
+    wraps it once, for every provider in the process, and changes only tools the provider marked. False when the
+    SDK has no such function: the caller then defers nothing."""
+    try:
+        import claude_agent_sdk as sdk
+    except ImportError:  # pragma: no cover - the provider needs the SDK to run at all
+        return False
+    original = getattr(sdk, "_build_meta", None)
+    if not callable(original):
+        return False
+    if getattr(original, _ALWAYS_LOAD_ATTR, False):
+        return True
+
+    def build_meta(tool_def: Any) -> dict[str, Any] | None:
+        meta = original(tool_def)
+        if getattr(tool_def, _ALWAYS_LOAD_ATTR, False):
+            meta = {**(meta or {}), ALWAYS_LOAD_META: True}
+        return meta
+
+    setattr(build_meta, _ALWAYS_LOAD_ATTR, True)
+    sdk._build_meta = build_meta
+    return True
+
+
+def _own_result_text(item: dict, prefix: str) -> str:
+    """One item of the result of a call Claude Code answered itself, as text: a tool its search found by the
+    library's name for it, any other item by its text."""
+    if item.get("type") == "tool_reference":
+        return f"Found tool: {str(item.get('tool_name', '')).removeprefix(prefix)}"
+    return str(item.get("text", ""))
 
 
 def _blocks_text(content: Any) -> str:
@@ -1395,4 +1452,4 @@ def _plain_history(messages: list) -> list:
     return out
 
 
-__all__ = ["CC_WEB_TOOLS", "ClaudeCodeProvider", "prune_prompt_files"]
+__all__ = ["ALWAYS_LOAD_META", "CC_TOOL_SEARCH", "CC_WEB_TOOLS", "ClaudeCodeProvider", "prune_prompt_files"]

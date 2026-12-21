@@ -13,7 +13,8 @@ from dataclasses import dataclass
 from typing import Any, TYPE_CHECKING
 
 from agent_base.core.messages import Message
-from agent_base.core.types import Role, ThinkingContent, ToolResultBase
+from agent_base.core.types import (Role, ServerToolResultContent, ServerToolUseContent, TextContent,
+                                   ThinkingContent, ToolResultBase)
 from agent_base.logging import get_logger
 from agent_base.streaming.meta import Custom
 
@@ -39,6 +40,20 @@ Rules:
 - Omit hidden reasoning and intermediate thinking.
 - Focus on information needed to continue the conversation correctly.
 """
+
+
+def _tool_search_as_text(block: Any) -> Any:
+    """A tool search in the history, as a note the summary call can read. The summary call sends no tools, and a
+    search's results name tools the request would have to define; the note keeps what was searched and found."""
+    if isinstance(block, ServerToolUseContent) and str(block.tool_name).startswith("tool_search_tool"):
+        query = (block.tool_input or {}).get("query") or (block.tool_input or {}).get("pattern") or ""
+        return TextContent(text=f"[Searched for tools: {query}]")
+    if isinstance(block, ServerToolResultContent) and block.tool_name == "tool_search_tool_result":
+        result = block.tool_result if isinstance(block.tool_result, dict) else {}
+        found = [str(r.get("tool_name")) for r in result.get("tool_references") or []
+                 if isinstance(r, dict) and r.get("tool_name")]
+        return TextContent(text=f"[Tools found: {', '.join(found)}]" if found else "[No tools found]")
+    return block
 
 
 @dataclass
@@ -139,7 +154,7 @@ class CompactionController:
         for message in copy.deepcopy(older_messages):
             if message.role == Role.ASSISTANT:
                 message.content = [
-                    block
+                    _tool_search_as_text(block)
                     for block in message.content
                     if not isinstance(block, ThinkingContent)
                 ]

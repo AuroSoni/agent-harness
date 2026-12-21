@@ -68,7 +68,7 @@ def serialize_config(config: AgentConfig) -> dict[str, Any]:
         "context_messages": [m.to_dict() for m in config.context_messages],
         "conversation_log": config.conversation_log.to_dict(),
         # Tools
-        "tool_schemas": [dataclasses.asdict(ts) for ts in config.tool_schemas],
+        "tool_schemas": [ts.stored() for ts in config.tool_schemas],
         "tool_names": config.tool_names,
         # Provider config
         "llm_config": config.llm_config.to_dict(),

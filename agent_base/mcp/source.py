@@ -920,6 +920,7 @@ class McpToolSource:
             name=registered_name,
             description=tool.description or "",
             input_schema=dict(tool.inputSchema or {"type": "object", "properties": {}}),
+            defer_loading=handle.spec.defer_loading,
         )
         _invoke.__name__ = registered_name
         _invoke.__tool_schema__ = schema  # type: ignore[attr-defined]

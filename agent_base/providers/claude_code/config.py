@@ -43,7 +43,7 @@ KEEP_ENV: frozenset[str] = frozenset({OAUTH_TOKEN_ENV})
 #: Claude Code's own limits lifted, and its own compaction and memory off, so the library's history and tools
 #: are what the model sees.
 CLI_ENV: dict[str, str] = {
-    "ENABLE_TOOL_SEARCH": "false",                       # every tool schema stays loaded
+    "ENABLE_TOOL_SEARCH": "false",                       # every tool schema stays loaded, unless tools are deferred
     "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH": "200000",  # no truncation of the tools' descriptions
     "MAX_MCP_OUTPUT_TOKENS": "200000",                   # the library's externalizer is the only result cap
     "DISABLE_AUTO_COMPACT": "1",                         # one history: the library's (compaction is its own)
@@ -129,13 +129,16 @@ class ClaudeCodeConfig:
 
 
 def cli_env(patterns: tuple[str, ...] = DEFAULT_SECRET_PATTERNS, *, max_tokens: int | None = None,
-            oauth_token: str | None = None) -> dict[str, str]:
+            oauth_token: str | None = None, tool_search: bool = False) -> dict[str, str]:
     """The CLI's environment overrides: every variable of this process whose name matches ``patterns`` blanked
     (the CLI inherits the rest), no API key (the plan's login only), and Claude Code's own limits lifted.
-    ``oauth_token``: the login the process runs on, in place of the one in this process's environment."""
+    ``oauth_token``: the login the process runs on, in place of the one in this process's environment.
+    ``tool_search``: Claude Code's tool search on, for a process some of whose tools are deferred."""
     secret = re.compile("|".join(f"(?:{p})" for p in patterns), re.I) if patterns else None
     blank = {k: "" for k in os.environ if secret is not None and secret.search(k) and k not in KEEP_ENV}
     env = {**blank, "ANTHROPIC_API_KEY": "", **CLI_ENV}
+    if tool_search:
+        env["ENABLE_TOOL_SEARCH"] = "true"
     if max_tokens:
         env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(max_tokens)
     if oauth_token:

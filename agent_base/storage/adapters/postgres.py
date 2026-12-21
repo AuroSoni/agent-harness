@@ -147,7 +147,7 @@ def _config_to_row_values(config: AgentConfig) -> tuple:
         config.system_prompt,
         _to_jsonb([m.to_dict() for m in config.context_messages]),
         _to_jsonb(config.conversation_log.to_dict()),
-        _to_jsonb([dataclasses.asdict(ts) for ts in config.tool_schemas]),
+        _to_jsonb([ts.stored() for ts in config.tool_schemas]),
         config.tool_names,
         _to_jsonb(config.llm_config.to_dict()),
         config.formatter,

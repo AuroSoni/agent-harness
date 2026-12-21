@@ -101,6 +101,7 @@ class McpServerSpec:
     include_tools: list[str] | None = None  # allowlist of REMOTE names; None = all
     exclude_tools: list[str] = field(default_factory=list)
     confirm_destructive: bool = False  # destructiveHint -> needs_confirmation
+    defer_loading: bool = False  # True: the server's tools wait for a tool search (ToolSchema.defer_loading)
     tool_timeout_s: float = 60.0  # per tools/call round-trip
     required: bool = False  # True: connect failure fails initialize()
     reconnect: McpReconnectPolicy = field(default_factory=McpReconnectPolicy)

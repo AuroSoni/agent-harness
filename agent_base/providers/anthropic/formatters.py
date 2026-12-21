@@ -655,12 +655,19 @@ class AnthropicMessageFormatter(MessageFormatter):
     def format_tool_schemas(
         self, schemas: list[ToolSchema]
     ) -> list[dict[str, Any]]:
-        """Pass-through — Anthropic canonical format matches wire format."""
-        return [
-            {
+        """Pass-through — Anthropic canonical format matches wire format.
+
+        A deferred tool carries ``defer_loading: true``; a loaded one has no
+        such key, so a request with nothing deferred is byte-for-byte as before.
+        """
+        wire: list[dict[str, Any]] = []
+        for schema in schemas:
+            tool: dict[str, Any] = {
                 "name": schema.name,
                 "description": schema.description,
                 "input_schema": schema.input_schema,
             }
-            for schema in schemas
-        ]
+            if getattr(schema, "defer_loading", False):
+                tool["defer_loading"] = True
+            wire.append(tool)
+        return wire

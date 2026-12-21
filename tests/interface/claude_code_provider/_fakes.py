@@ -34,6 +34,7 @@ from agent_base.tools import ToolRegistry, tool
 
 MODEL = "claude-opus-5-5"
 CC_WEB = {"WebSearch", "WebFetch"}
+CC_SEARCH = "ToolSearch"
 _ids = itertools.count(1)
 
 
@@ -112,6 +113,12 @@ def cut(blocks: list[dict], partial: str = "", *, resumed_ok: bool = False) -> d
     return {"cut": dict(blocks=blocks, partial=partial, resumed_ok=resumed_ok)}
 
 
+def tool_search(found: list[str], server: str = "agent_base", query: str = "select:x") -> dict:
+    """A call of Claude Code's own ToolSearch, which loads ``found`` (bare names) and answers with references."""
+    return {"type": "tool_use", "id": f"toolu_{next(_ids)}", "name": CC_SEARCH, "input": {"query": query},
+            "result": [{"type": "tool_reference", "tool_name": f"mcp__{server}__{n}"} for n in found]}
+
+
 class FakeClaudeCode:
     """Stands in for ``ClaudeSDKClient``: connect / query / receive_messages / disconnect."""
 
@@ -180,15 +187,17 @@ class FakeClaudeCode:
         if not uses:
             self.push(result_message(self.session_id))
             return
-        mine = [b for b in uses if b["name"] in CC_WEB]
+        # Claude Code's own tools this process has: its web tools, and its ToolSearch when the options list it.
+        own_names = CC_WEB | ({CC_SEARCH} & set(self.opts.tools or []))
+        mine = [b for b in uses if b["name"] in own_names]
         held = set(self.opts.allowed_tools or [])
-        refused = [b for b in uses if b["name"] not in CC_WEB and b["name"] not in held]
+        refused = [b for b in uses if b["name"] not in own_names and b["name"] not in held]
         own = None
         if mine or refused:
             own = UserMessage(content=[ToolResultBlock(tool_use_id=b["id"], content=b["result"]) for b in mine]
                               + [ToolResultBlock(tool_use_id=b["id"], content=NO_SUCH_TOOL.format(b["name"]),
                                                  is_error=True) for b in refused])
-        theirs = [b for b in uses if b["name"] not in CC_WEB and b["name"] in held]
+        theirs = [b for b in uses if b["name"] not in own_names and b["name"] in held]
         # Claude Code runs a reply's calls in batches, in order: calls that are safe to run together share a
         # batch, any other call runs alone and is answered before the next batch starts. Its web tools are safe;
         # an MCP tool is only when its annotations say readOnlyHint (the bundled CLI's isConcurrencySafe). So a

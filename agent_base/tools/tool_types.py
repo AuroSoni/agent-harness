@@ -21,10 +21,25 @@ class ToolSchema:
         input_schema: JSON Schema dict defining the tool's parameters.
             Follows the standard JSON Schema spec (type, properties,
             required, etc.).
+        defer_loading: Keep the tool out of the model's context until a
+            search finds it. Every tool is still sent with each request; the
+            model sees a deferred one only once its tool search returns it.
+            Each provider defers the same tools its own way (see the
+            Anthropic and Claude Code providers). Default: loaded.
     """
     name: str
     description: str
     input_schema: dict[str, Any] = field(default_factory=dict)
+    defer_loading: bool = False
+
+    def stored(self) -> dict[str, Any]:
+        """The schema as a stored agent config keeps it: name, description and input schema.
+
+        ``defer_loading`` is left out. A run re-stamps its config's schemas from the registry before its first
+        request, so a stored flag is never sent; leaving it out keeps a stored config loadable by a library
+        version without the field.
+        """
+        return {"name": self.name, "description": self.description, "input_schema": self.input_schema}
 
 
 @dataclass

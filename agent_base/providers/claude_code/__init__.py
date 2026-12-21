@@ -18,13 +18,15 @@ from .config import (CLI_ENV, DEFAULT_SECRET_PATTERNS, KEEP_ENV, OAUTH_TOKEN_ENV
 from .fingerprint import message_hash, prefix_fingerprints
 from .logins import ClaudeCodeLogins
 from .meter import DEFAULT_METER, LimitState, PlanMeter
-from .provider import ClaudeCodeProvider, prune_prompt_files
+from .provider import ALWAYS_LOAD_META, CC_TOOL_SEARCH, ClaudeCodeProvider, prune_prompt_files
 from .slots import DEFAULT_SLOTS, ProcessSlots
 from .transcripts import (MemoryTranscriptLedger, MemoryTranscriptStore, SessionKey, TranscriptLedger,
                           TranscriptStore)
 from .url_guard import UrlGuard, make_public_url_guard, public_url_guard
 
 __all__ = [
+    "ALWAYS_LOAD_META",
+    "CC_TOOL_SEARCH",
     "CLI_ENV",
     "ClaudeCodeConfig",
     "ClaudeCodeConfigError",
