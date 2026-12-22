@@ -17,6 +17,7 @@ from typing import Any
 from agent_base.core.config import Conversation
 from agent_base.core.cost import TurnSettlement
 from agent_base.streaming.meta import AnswerCompleted, FinalizationUpdated, FilesUpdated, RunCompleted
+from agent_base.tools.session_deferral import save_found_tools
 
 JOURNAL = "pending_finalization"
 LIFECYCLE = "answer_lifecycle"
@@ -57,6 +58,7 @@ async def _save(agent: Any, journal: dict) -> None:
         agent.agent_config.sandbox_config = agent._sandbox.config
     journal["conversation"] = agent.conversation.to_dict()
     agent.agent_config.extras[JOURNAL] = journal
+    save_found_tools(agent.agent_config)
     await agent.config_adapter.save(agent.agent_config)
     await agent.conversation_adapter.save(agent.conversation)
 

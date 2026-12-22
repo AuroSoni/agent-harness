@@ -127,7 +127,9 @@ from agent_base.streaming.meta import (
 )
 from agent_base.streaming.types import TextDelta, ToolResultDelta
 from agent_base.tools.registry import ToolRegistry, stamp_never_ran
-from agent_base.tools.session_deferral import gone_servers, render_gone_servers, stamp_tool_schemas
+from agent_base.tools.session_deferral import (
+    gone_servers, render_gone_servers, save_found_tools, stamp_tool_schemas,
+)
 from agent_base.tools.tool_types import ToolResultEnvelope, inherit_tool_timing
 
 from .compaction import CompactionConfig, CompactionController
@@ -4309,6 +4311,7 @@ class AnthropicAgent(AgentRuntime):
         self.agent_config.updated_at = now
         if self._sandbox is not None:
             self.agent_config.sandbox_config = self._sandbox.config
+        save_found_tools(self.agent_config)
 
         logger.debug(
             "persisting_state",

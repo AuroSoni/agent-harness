@@ -5,7 +5,8 @@
 - The definition of every tool a search in the history found is saved in ``AgentConfig.extras``. Once its server is
   detached, the next model call gets that copy (``found_tools=``), unchanged and deferred, and a call to the tool
   is refused: the registry no longer has it.
-- The saved state round-trips through a stored config, so a cold load keeps it.
+- The saved state round-trips through a stored config, so a cold load keeps it: byte for byte, in a store that
+  re-sorts an object's keys (``jsonb``) too, and with what the last run's searches found.
 - A provider that doesn't ask for found tools (``wants_found_tools``) gets no new argument.
 - While a server the session had is gone, every run's message says so, from the stored record of the tools the
   session was given: however the server went, and whether the session was live then or is reopened later.
@@ -13,6 +14,8 @@
 """
 
 from __future__ import annotations
+
+import json
 
 import pytest
 
@@ -25,7 +28,9 @@ from agent_base.mcp import McpHttpSpec, McpServerSpec, ToolDeferral
 from agent_base.providers.anthropic.anthropic_agent import AnthropicAgent
 from agent_base.storage.adapters.memory import MemoryAgentConfigAdapter
 from agent_base.tools.registry import ToolCallInfo
-from agent_base.tools.session_deferral import EXTRAS_KEY, found_tool_schemas, referenced_tool_names
+from agent_base.storage.serialization import deserialize_config, serialize_config
+from agent_base.tools.session_deferral import (EXTRAS_KEY, found_tool_schemas, referenced_tool_names,
+                                               stamp_tool_schemas)
 
 from ._fakes import make_fastmcp, use_fake_server
 
@@ -189,6 +194,52 @@ async def test_the_saved_state_survives_a_stored_config(monkeypatch):
         saved = await adapter.load(agent.agent_uuid)
         assert [s.name for s in found_tool_schemas(saved)] == ["mcp__mail__add"]
         assert saved.extras[EXTRAS_KEY]["flags"]["mcp__mail__add"] is True
+    finally:
+        await agent.aclose()
+
+
+def _jsonb(value):
+    """``value`` as Postgres's ``jsonb`` gives it back: an object's keys shortest first, then bytewise."""
+    if isinstance(value, dict):
+        return {k: _jsonb(value[k]) for k in sorted(value, key=lambda k: (len(k.encode()), k.encode()))}
+    return [_jsonb(v) for v in value] if isinstance(value, list) else value
+
+
+def _through_jsonb(config, *, keep_found: bool = True):
+    """``config`` as a checkpoint kept in ``jsonb`` gives it back."""
+    raw = serialize_config(config)
+    if not keep_found:                                          # as stored before definitions were text
+        state = raw["extras"][EXTRAS_KEY]
+        raw["extras"] = {EXTRAS_KEY: {**state, "found": {k: json.loads(v) for k, v in state["found"].items()}}}
+    return deserialize_config(_jsonb(json.loads(json.dumps(raw))))
+
+
+async def test_a_found_tool_comes_back_byte_for_byte_from_a_store_that_sorts_keys(monkeypatch):
+    agent = await _agent(monkeypatch, {"mail": _spec()},
+                         provider_value=RecordingProvider([_end(_searched("mcp__mail__add"))]))
+    try:
+        await agent.run("find a way to add")                    # found by the last run, after its stamp
+        sent = {s.name: s.stored() for s in agent.agent_config.tool_schemas}["mcp__mail__add"]
+        for _ in range(2):                                      # and again from the copy's own copy
+            saved = _through_jsonb(agent.agent_config)
+            assert json.dumps(saved.tool_schemas[0].stored()) != json.dumps(agent.agent_config.tool_schemas[0].stored())
+            saved.tool_schemas = stamp_tool_schemas(saved, [])  # reopened without the server
+            [copy] = found_tool_schemas(saved)
+            assert json.dumps(copy.stored()) == json.dumps(sent)
+            assert copy.defer_loading is True
+    finally:
+        await agent.aclose()
+
+
+async def test_a_definition_saved_as_an_object_still_loads(monkeypatch):
+    agent = await _agent(monkeypatch, {"mail": _spec()},
+                         provider_value=RecordingProvider([_end(_searched("mcp__mail__add"))]))
+    try:
+        await agent.run("find a way to add")
+        saved = _through_jsonb(agent.agent_config, keep_found=False)
+        saved.tool_schemas = stamp_tool_schemas(saved, [])
+        assert [s.name for s in found_tool_schemas(saved)] == ["mcp__mail__add"]
+        assert isinstance(saved.extras[EXTRAS_KEY]["found"]["mcp__mail__add"], str)
     finally:
         await agent.aclose()
 
