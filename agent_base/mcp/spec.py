@@ -15,12 +15,17 @@ servers.
 from __future__ import annotations
 
 import re
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Union
+from typing import TYPE_CHECKING, Any, Literal, Union
 
 from .deferral import ToolDeferral
 
 if TYPE_CHECKING:
+    from mcp.types import CallToolResult
+
+    from agent_base.tools.context import ToolContext
+
     from .auth import McpAuthProvider
 
 _SERVER_KEY_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
@@ -68,6 +73,11 @@ class McpHttpSpec:
     # Optional httpx transport factory (proxies; specs inject MockTransport
     # here — the handle still applies its auth bridge + jar hook on top).
     httpx_transport_factory: "object | None" = None
+    #: The revision the server is spoken to in. ``None``: the newest the SDK and
+    #: the server share, agreed in ``initialize``. ``"2026-07-28"`` has no
+    #: session and no handshake (``stateless.py``), and is the one in which a
+    #: call can wait for the user (``McpServerSpec.ask_user``).
+    protocol: Literal["2026-07-28"] | None = None
 
 
 @dataclass
@@ -91,6 +101,66 @@ class McpReconnectPolicy:
     max_delay_s: float = 30.0
 
 
+@dataclass(frozen=True)
+class FileFields:
+    """Where a tool's JSON result holds a file: its base64, name and media type."""
+
+    content: str = "content"
+    name: str = "name"
+    media_type: str = "mimeType"
+
+
+@dataclass(frozen=True)
+class McpFiles:
+    """Pass files between a server and the agent's sandbox (``files.py``).
+
+    ``save_dir`` is where a result's files go. A result's embedded resources and
+    the arguments a server marks as base64 need nothing more; ``arguments`` and
+    ``results`` name, by remote tool, what a server leaves unmarked.
+    """
+
+    save_dir: str
+    max_bytes: int = 25 * 1024 * 1024  # per file, each way
+    arguments: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    results: Mapping[str, FileFields] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class McpQuestion:
+    """What a server asks the user before it finishes a call."""
+
+    server: str  # the server's key
+    tool: str  # the remote tool that was called
+    message: str
+    schema: dict[str, Any]  # of the answer: a flat JSON Schema object
+
+
+#: Puts a server's question to the user and returns their answer, matching the
+#: question's schema, or ``None`` when they dismissed it. The answer goes to the
+#: server and never to the model. The context is the waiting call's.
+AskUser = Callable[[McpQuestion, "ToolContext | None"], Awaitable["dict[str, Any] | None"]]
+
+
+@dataclass(frozen=True)
+class McpAddedTool:
+    """A tool the host adds to a server, for what the server has no tool for.
+
+    To the model it is one of the server's: it carries the server's key in its
+    name, and is there while the server's tool it starts from (``calls``) is. A
+    call to it calls that tool first, with ``arguments`` made of what the model
+    sent, so the server's sign-in, its limits and its questions to the user all
+    apply. ``finish`` then makes the tool's result from the server's answer and
+    what the model sent. A call the server refused ends there.
+    """
+
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+    calls: str  # the remote tool
+    arguments: Callable[[dict[str, Any]], dict[str, Any]]
+    finish: Callable[["CallToolResult", dict[str, Any]], Awaitable["CallToolResult"]]
+
+
 @dataclass
 class McpServerSpec:
     """How this agent uses one MCP server.
@@ -104,6 +174,19 @@ class McpServerSpec:
     server's tools are compiled; with no settings every tool stays loaded.
     A tool left out by ``include_tools``/``exclude_tools`` is never compiled,
     so no setting brings it back.
+
+    ``ask_user`` lets the server put a question to the user in the middle of a
+    call, such as whether to allow it. Without it the server is told that it
+    can't ask, and answers what it may without asking. ``client_name`` is who
+    the server is told is calling, and may show in its question. Both need
+    ``McpHttpSpec.protocol`` 2026-07-28.
+
+    ``files`` passes files through the sandbox, so the model handles paths and
+    never base64. Without it a result's binary file is named and dropped, and a
+    base64 argument is the model's to write.
+
+    ``added_tools`` are the host's own, beside the server's. Where the server
+    offers one of the same name, the server's is used.
     """
 
     transport: McpTransportSpec
@@ -112,6 +195,10 @@ class McpServerSpec:
     confirm_destructive: bool = False  # destructiveHint -> needs_confirmation
     deferral: ToolDeferral | None = None  # the host's deferral settings; None: every tool loaded
     provider: str | None = None  # this server's group in ``deferral.providers``, e.g. every Google server
+    files: McpFiles | None = None  # None: files are not passed through the sandbox
+    added_tools: Sequence[McpAddedTool] = ()  # the host's own tools on this server
+    ask_user: AskUser | None = None  # None: the server can't ask the user anything
+    client_name: str = "agent-base"
     tool_timeout_s: float = 60.0  # per tools/call round-trip
     required: bool = False  # True: connect failure fails initialize()
     reconnect: McpReconnectPolicy = field(default_factory=McpReconnectPolicy)

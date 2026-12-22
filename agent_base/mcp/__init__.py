@@ -20,7 +20,12 @@ from .auth import (
 )
 from .deferral import DeferralLevel, ToolDeferral
 from .spec import (
+    AskUser,
+    FileFields,
+    McpAddedTool,
+    McpFiles,
     McpHttpSpec,
+    McpQuestion,
     McpReconnectPolicy,
     McpServerSpec,
     McpSseSpec,
@@ -94,10 +99,15 @@ __all__ = [
     # spec (eager)
     "McpStdioSpec",
     "McpHttpSpec",
+    "McpQuestion",
     "McpSseSpec",
     "McpTransportSpec",
     "McpServerSpec",
     "McpReconnectPolicy",
+    "McpFiles",
+    "McpAddedTool",
+    "AskUser",
+    "FileFields",
     "validate_server_key",
     # deferral settings (eager)
     "ToolDeferral",

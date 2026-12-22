@@ -11,12 +11,14 @@ from __future__ import annotations
 import asyncio
 from urllib.parse import parse_qs, urlparse
 
+import httpx
 import pytest
 
 from agent_base.mcp.oauth import (
     AuthServerInfo,
     ClientCreds,
     McpAuthRequiredError,
+    McpOAuthError,
     OAuthTokenAuth,
     PendingAuth,
     PkceNotSupportedError,
@@ -112,6 +114,19 @@ async def test_build_authorize_url_carries_pkce_state_and_resource():
     assert PendingAuth.from_dict(pending.to_dict()) == pending
 
 
+async def test_build_authorize_url_adds_a_providers_own_parameters_and_never_replaces_the_flows():
+    info = await _info(FakeAuthServer())
+    url, pending = build_authorize_url(
+        info,
+        ClientCreds(client_id="c1"),
+        "https://cb",
+        extra_params={"access_type": "offline", "state": "forged", "client_id": "forged"},
+    )
+    params = parse_qs(urlparse(url).query)
+    assert params["access_type"] == ["offline"]
+    assert params["state"] == [pending.state] and params["client_id"] == ["c1"]
+
+
 async def test_exchange_code_returns_token_set_with_absolute_expiry():
     auth_server = FakeAuthServer()
     info = await _info(auth_server)
@@ -188,6 +203,26 @@ async def test_oauth_token_auth_no_refresh_token_cannot_recover():
     provider = OAuthTokenAuth(store, server_url="https://srv.example/mcp")
     await provider.headers()  # not expired → serves fine
     assert await provider.on_unauthorized() is False  # → needs_auth
+
+
+async def test_a_refresh_the_server_refuses_needs_a_new_sign_in_and_an_outage_does_not():
+    auth_server = FakeAuthServer()
+    info = await _info(auth_server)
+
+    def provider(client_factory):
+        store = MemoryTokenStore(
+            tokens=TokenSet(access_token="old", refresh_token="gone", expires_at=1.0),
+            creds=ClientCreds(client_id="c1"),
+        )
+        return OAuthTokenAuth(
+            store, server_url="https://srv.example/mcp", info=info, http_client_factory=client_factory
+        )
+
+    with pytest.raises(McpAuthRequiredError):
+        await provider(auth_server.http_client).headers()
+    down = httpx.MockTransport(lambda request: httpx.Response(503))
+    with pytest.raises(McpOAuthError):  # the member stays signed in
+        await provider(lambda: httpx.AsyncClient(transport=down)).headers()
 
 
 async def test_refresh_lock_collapses_sibling_refreshes_to_one_grant():

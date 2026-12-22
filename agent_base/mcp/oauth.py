@@ -58,6 +58,10 @@ class McpOAuthError(Exception):
     """A protocol-level failure in one of the split-phase legs."""
 
 
+class InvalidGrantError(McpOAuthError):
+    """The server no longer honors the code or refresh token it was given."""
+
+
 class PkceNotSupportedError(McpOAuthError):
     """The AS metadata lacks ``code_challenge_methods_supported`` / S256.
 
@@ -385,8 +389,12 @@ def build_authorize_url(
     creds: ClientCreds,
     redirect_uri: str,
     scopes: str | list[str] | None = None,
+    extra_params: dict[str, str] | None = None,
 ) -> tuple[str, PendingAuth]:
     """PKCE authorization URL + the serializable state to park (S256 only).
+
+    ``extra_params`` carries what one AS wants beyond the standard, such as
+    Google's ``access_type=offline``; it never replaces a standard parameter.
 
     Refuses (``PkceNotSupportedError``) when the AS metadata does not
     advertise S256 PKCE — the MCP spec forbids proceeding without it.
@@ -413,6 +421,7 @@ def build_authorize_url(
     }
     if scope:
         params["scope"] = scope
+    params = {**(extra_params or {}), **params}
 
     separator = "&" if "?" in info.authorization_endpoint else "?"
     url = f"{info.authorization_endpoint}{separator}{urlencode(params)}"
@@ -443,7 +452,8 @@ async def _token_grant(
         response = await client.post(info.token_endpoint, data=data)
         if response.status_code != 200:
             body = (await response.aread())[:500]
-            raise McpOAuthError(
+            refused = InvalidGrantError if b"invalid_grant" in body else McpOAuthError
+            raise refused(
                 f"Token endpoint returned {response.status_code}: {body!r}"
             )
         token = await handle_token_response_scopes(response)
@@ -600,6 +610,10 @@ class OAuthTokenAuth:
                 creds = await self._get_creds()
                 info = await self._get_info(client)
                 fresh = await refresh(info, creds, source, http_client=client)
+            except InvalidGrantError as exc:
+                raise McpAuthRequiredError(
+                    "The sign-in has ended — interactive re-authorization required"
+                ) from exc
             finally:
                 await client.aclose()
             await self._store.set_tokens(fresh)
