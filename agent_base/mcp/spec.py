@@ -18,6 +18,8 @@ import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Union
 
+from .deferral import ToolDeferral
+
 if TYPE_CHECKING:
     from .auth import McpAuthProvider
 
@@ -95,13 +97,21 @@ class McpServerSpec:
 
     ``required`` is an init-time-only contract: it governs ``initialize()``
     failure and is ignored by ``add_server``.
+
+    ``deferral`` and ``provider`` decide which of the server's tools wait for
+    the model's tool search (``ToolSchema.defer_loading``): the host's
+    settings, and the group this server belongs to in them. Read when the
+    server's tools are compiled; with no settings every tool stays loaded.
+    A tool left out by ``include_tools``/``exclude_tools`` is never compiled,
+    so no setting brings it back.
     """
 
     transport: McpTransportSpec
     include_tools: list[str] | None = None  # allowlist of REMOTE names; None = all
     exclude_tools: list[str] = field(default_factory=list)
     confirm_destructive: bool = False  # destructiveHint -> needs_confirmation
-    defer_loading: bool = False  # True: the server's tools wait for a tool search (ToolSchema.defer_loading)
+    deferral: ToolDeferral | None = None  # the host's deferral settings; None: every tool loaded
+    provider: str | None = None  # this server's group in ``deferral.providers``, e.g. every Google server
     tool_timeout_s: float = 60.0  # per tools/call round-trip
     required: bool = False  # True: connect failure fails initialize()
     reconnect: McpReconnectPolicy = field(default_factory=McpReconnectPolicy)

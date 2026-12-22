@@ -261,6 +261,9 @@ class ClaudeCodeProvider:
     #: The runtime passes ``stored_messages=``: the history without the run's render-time contributions, which the
     #: ledger keys by, so the next run (which renders this run's prompt without them) finds its point.
     wants_stored_messages = True
+    #: The runtime passes ``found_tools=`` too: the direct client needs them once the session has moved to it (its
+    #: own searches then sit in the history); a Claude Code step ignores them, as Claude Code keeps its own tools.
+    wants_found_tools = True
 
     @property
     def name(self) -> str:
@@ -536,7 +539,8 @@ class ClaudeCodeProvider:
     async def _cc_step(self, *, streamed: dict, system_prompt: str | None, messages: list, tool_schemas: list,
                        llm_config: Any, model: str, sink: Any, stream_tool_results: bool = True,
                        agent_uuid: str = "", cancellation_event: asyncio.Event | None = None,
-                       stored_messages: list | None = None) -> Any:
+                       stored_messages: list | None = None, found_tools: list | None = None) -> Any:
+        # ``found_tools`` is for the direct client (a fallback keeps it in ``kw``); Claude Code keeps its own tools.
         if self.one_shot and self._client is not None:
             await self.close()  # a summary call's process left by one that was cut short: never reused
         try:

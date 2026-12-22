@@ -64,7 +64,8 @@ _OVERFLOW_PHRASES = ("prompt is too long", "input is too long for requested mode
 #: The tool search the request carries while any tool is deferred: BM25, natural-language queries. A request
 #: whose server tools already hold a tool search keeps that one.
 TOOL_SEARCH_TOOL: dict[str, Any] = {"type": "tool_search_tool_bm25_20251119", "name": "tool_search_tool_bm25"}
-#: What the model reads of a tool its history found through a search but that the request no longer carries.
+#: What the model reads of a tool its history found through a search, that the request no longer carries and whose
+#: definition the session never saved (a search older than saved definitions). A saved one is sent instead.
 GONE_TOOL_DESCRIPTION = "This tool is no longer available in this conversation."
 
 
@@ -94,24 +95,34 @@ def _referenced_tool_names(messages: list[dict[str, Any]]) -> list[str]:
 
 
 def _tools_for_deferral(
-    tools: list[dict[str, Any]], messages: list[dict[str, Any]]
+    tools: list[dict[str, Any]], messages: list[dict[str, Any]],
+    found: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """``tools`` as the request needs them once deferral is in play.
 
     - A tool the history found through a search must be in the request, or the API refuses it (``Tool reference
-      ... not found``). One that is no longer sent, such as a detached connector's, comes back as a deferred
-      stand-in whose description says it is gone; a call to it fails as an unknown tool. The history itself is
-      never rewritten, so the cached prefix stays as it was.
-    - While any tool is deferred the request carries a tool search, the one its server tools name or BM25.
+      ... not found``). One that is no longer sent, such as a detached connector's, is sent from ``found``: the
+      definition the session saved, unchanged and deferred, since a changed definition counts as a change of tools
+      under preserved thinking. A call to it fails: the registry no longer has it. Only a tool with no saved
+      definition comes back as a stand-in whose description says it is gone. The history itself is never
+      rewritten, so the cached prefix stays as it was.
+    - While any tool is deferred the request carries a tool search, the one its server tools name or BM25. The
+      search tool is never deferred, so a request whose every other tool is deferred is still valid. A search can
+      find the search tool itself, so a history that refers to it brings it too, never a stand-in for it.
     """
     have = {t.get("name") for t in tools if t.get("name")}
+    saved = {t.get("name"): t for t in found or [] if t.get("name")}
     out = list(tools)
-    for name in dict.fromkeys(_referenced_tool_names(messages)):
-        if name not in have:
-            out.append({"name": name, "description": GONE_TOOL_DESCRIPTION,
+    search = TOOL_SEARCH_TOOL["name"]
+    referenced = dict.fromkeys(_referenced_tool_names(messages))
+    for name in referenced:
+        if name not in have and name != search:
+            saved_copy = saved.get(name)
+            out.append({**saved_copy, "defer_loading": True} if saved_copy is not None else
+                       {"name": name, "description": GONE_TOOL_DESCRIPTION,
                         "input_schema": {"type": "object", "properties": {}}, "defer_loading": True})
             have.add(name)
-    if any(t.get("defer_loading") for t in out) and not any(
+    if (search in referenced or any(t.get("defer_loading") for t in out)) and not any(
         str(t.get("type", "")).startswith("tool_search_tool") for t in out
     ):
         out.append(dict(TOOL_SEARCH_TOOL))
@@ -266,6 +277,10 @@ class AnthropicProvider(Provider):
 
     name = "anthropic"
 
+    #: The runtime passes ``found_tools=``: the saved definitions of the tools the history's searches found that are
+    #: no longer registered, which every request must still define (``_tools_for_deferral``).
+    wants_found_tools = True
+
     def __init__(
         self,
         client: anthropic.AsyncAnthropic | None = None,
@@ -346,6 +361,7 @@ class AnthropicProvider(Provider):
         model: str,
         llm_config: AnthropicLLMConfig,
         tool_schemas: list[dict[str, Any]],
+        found_tools: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Build the complete Anthropic API request dict.
 
@@ -400,7 +416,7 @@ class AnthropicProvider(Provider):
             combined_tools.extend(tool_schemas)
         if llm_config and llm_config.server_tools:
             combined_tools.extend(llm_config.server_tools)
-        combined_tools = _tools_for_deferral(combined_tools, wire_messages)
+        combined_tools = _tools_for_deferral(combined_tools, wire_messages, found_tools)
         if combined_tools:
             request_params["tools"] = combined_tools
 
@@ -512,6 +528,7 @@ class AnthropicProvider(Provider):
         llm_config: LLMConfig,
         model: str,
         agent_uuid: str = "",
+        found_tools: list[ToolSchema] | None = None,
     ) -> ProviderTurn:
         """Non-streaming Anthropic API call with retry → ``ProviderTurn``.
 
@@ -529,7 +546,8 @@ class AnthropicProvider(Provider):
         ]
 
         request_params = self._build_request_params(
-            wire_messages, system_prompt, model, llm_config, formatted_tool_schemas
+            wire_messages, system_prompt, model, llm_config, formatted_tool_schemas,
+            self.formatter.format_tool_schemas(found_tools or []),
         )
 
         clients = self._clients_to_try()
@@ -568,6 +586,7 @@ class AnthropicProvider(Provider):
         stream_tool_results: bool = True,
         agent_uuid: str = "",
         cancellation_event: asyncio.Event | None = None,
+        found_tools: list[ToolSchema] | None = None,
     ) -> ProviderTurn:
         """Streaming Anthropic API call with retry → ``ProviderTurn``.
 
@@ -588,7 +607,8 @@ class AnthropicProvider(Provider):
         ]
 
         request_params = self._build_request_params(
-            wire_messages, system_prompt, model, llm_config, formatted_tool_schemas
+            wire_messages, system_prompt, model, llm_config, formatted_tool_schemas,
+            self.formatter.format_tool_schemas(found_tools or []),
         )
 
         clients = self._clients_to_try()

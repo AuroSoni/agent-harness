@@ -120,19 +120,17 @@ class McpToolDiff:
 
 def render_change_notice(diff: McpToolDiff) -> str:
     """The boundary change notice — spliced into the next model-bound
-    user content by the agent (never a standalone transcript message)."""
-    lines: list[str] = ["MCP servers changed since your last turn:"]
+    user content by the agent (never a standalone transcript message).
+    Empty when servers only went: the agent names those on every run's
+    message while they are gone (``agent_base.tools.session_deferral``)."""
+    lines: list[str] = []
     for server, names in sorted(diff.added.items()):
         lines.append(
             f"+ {server} connected — {len(names)} tool(s) (mcp__{server}__*) now available."
         )
-    for server, names in sorted(diff.removed.items()):
-        lines.append(
-            f"- {server} disconnected — its tools are gone; do not claim access to them."
-        )
     for server, names in sorted(diff.changed.items()):
         lines.append(f"~ {server} changed — {len(names)} tool(s) updated their schemas.")
-    return "\n".join(lines)
+    return "\n".join(["MCP servers changed since your last turn:", *lines]) if lines else ""
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -916,11 +914,13 @@ class McpToolSource:
                 ctx=ctx,
             )
 
+        deferral = handle.spec.deferral
         schema = ToolSchema(
             name=registered_name,
             description=tool.description or "",
             input_schema=dict(tool.inputSchema or {"type": "object", "properties": {}}),
-            defer_loading=handle.spec.defer_loading,
+            defer_loading=(deferral.defers(handle.name, remote_name, handle.spec.provider)
+                           if deferral is not None else False),
         )
         _invoke.__name__ = registered_name
         _invoke.__tool_schema__ = schema  # type: ignore[attr-defined]
@@ -974,8 +974,9 @@ class McpToolSource:
         for key, names in previous.items():
             if key not in new_surface:
                 diff.removed[key] = names
-        if not diff.is_empty():
-            self._pending_notices.append(render_change_notice(diff))
+        notice = render_change_notice(diff)
+        if notice:
+            self._pending_notices.append(notice)
         return diff
 
     def consume_pending_notice(self) -> str | None:

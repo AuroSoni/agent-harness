@@ -115,6 +115,7 @@ from agent_base.core.types import (
 )
 from agent_base.profiles import Profile
 from agent_base.tools.schema_utils import decode_json_encoded_arguments
+from agent_base.tools.session_deferral import found_tool_schemas
 from agent_base.session.mailbox import Mailbox
 
 if TYPE_CHECKING:
@@ -1909,6 +1910,11 @@ class AgentRuntime:
         stored_view = getattr(self, "_stored_view", None)
         if getattr(self.provider, "wants_stored_messages", False) and callable(stored_view):
             extra["stored_messages"] = stored_view(cfg.context_messages)
+        # A provider that must define every tool its history's searches found
+        # (the API transport) also gets the saved definitions of those no
+        # longer registered (agent_base.tools.session_deferral). Opt-in too.
+        if getattr(self.provider, "wants_found_tools", False):
+            extra["found_tools"] = found_tool_schemas(cfg)
         # No retry scalars threaded — the provider reads its own
         # self.retry_policy.
         async def invoke_provider() -> Any:

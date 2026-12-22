@@ -9,14 +9,20 @@ A tool whose ``ToolSchema.defer_loading`` is set stays out of the model's contex
   deferred, so a request always has a loaded tool.
 - A search's results stay in the history as the API returned them, and round-trip through the parser and the
   stored message form. Every tool a search in the history found must be defined in the request: one the request no
-  longer carries (a connector detached since) comes back as a deferred stand-in whose description says it is gone.
-  The history itself is never rewritten.
+  longer carries (a connector detached since) is sent from the definition the session saved (``found_tools``),
+  unchanged and deferred. Only one with no saved definition comes back as a stand-in whose description says it is
+  gone. The history itself is never rewritten.
+- A call to a detached server's tool is refused with a result that says its server is not connected.
 - Compaction's summary call sends no tools: its copy of the history has each tool search as a text note.
 - A stored agent config keeps its tool schemas without ``defer_loading``: a run re-stamps them from the registry.
 """
 
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
+
+import pytest
 from anthropic.types.beta import (BetaServerToolUseBlock, BetaToolReferenceBlock, BetaToolSearchToolResultBlock,
                                   BetaToolSearchToolSearchResultBlock)
 
@@ -40,13 +46,14 @@ def _provider() -> AnthropicProvider:
 
 
 def _request(schemas: list[ToolSchema], messages: list[Message] | None = None,
-             llm_config: AnthropicLLMConfig | None = None) -> dict:
+             llm_config: AnthropicLLMConfig | None = None, found: list[ToolSchema] | None = None) -> dict:
     provider = _provider()
     msgs = messages or [Message.user("hi")]
     wire = [{"role": m.role.value, "content": provider.formatter.format_blocks_to_wire(m.content)} for m in msgs]
     return provider._build_request_params(wire_messages=wire, system_prompt=None, model="claude-opus-5-5",
                                           llm_config=llm_config or AnthropicLLMConfig(),
-                                          tool_schemas=provider.formatter.format_tool_schemas(schemas))
+                                          tool_schemas=provider.formatter.format_tool_schemas(schemas),
+                                          found_tools=provider.formatter.format_tool_schemas(found or []))
 
 
 def _searched(found: list[str], query: str = "mail") -> Message:
@@ -108,23 +115,67 @@ def test_a_search_result_round_trips_through_the_stored_message_form():
     assert wire[1]["content"]["tool_references"] == [{"type": "tool_reference", "tool_name": "mcp__mail__search"}]
 
 
+@pytest.mark.parametrize("tools", [[LOADED, MAIL], [LOADED, replace(MAIL, defer_loading=False)]],
+                         ids=["a tool deferred", "none deferred any more"])
+def test_a_search_that_found_the_search_tool_itself_sends_it_once(tools):
+    # As the API answered on 22 Dec 2026: its search listed itself among the tools it found.
+    history = [Message.user("find mail"), _searched([MAIL.name, "tool_search_tool_bm25"]), Message.user("go")]
+    sent = _request(tools, history)["tools"]
+    assert [t for t in sent if t["name"] == "tool_search_tool_bm25"] == [TOOL_SEARCH_TOOL]
+    assert len({t["name"] for t in sent}) == len(sent)
+
+
 def test_a_found_tool_still_sent_is_not_duplicated():
     params = _request([LOADED, MAIL], [Message.user("find mail"), _searched(["mcp__mail__search"]),
                                        Message.user("thanks")])
     assert _names(params).count("mcp__mail__search") == 1
 
 
-def test_a_found_tool_no_longer_sent_comes_back_as_a_deferred_stand_in():
-    # The mail connector was detached after the search: its tools are gone from the registry.
+def test_a_found_tool_no_longer_sent_goes_from_its_saved_definition_unchanged_and_deferred():
+    # The mail connector was detached after the search: its tools are gone from the registry, and the session
+    # saved their definitions when the search found them.
     history = [Message.user("find mail"), _searched(["mcp__mail__search", "mcp__mail__send"]),
                Message.user("and now?")]
-    params = _request([LOADED], history)
-    stand_ins = [t for t in params["tools"] if t.get("description") == GONE_TOOL_DESCRIPTION]
-    assert [t["name"] for t in stand_ins] == ["mcp__mail__search", "mcp__mail__send"]
-    assert all(t["defer_loading"] is True for t in stand_ins)
-    # Stand-ins are deferred, so the request carries a search too, and the history is sent as it was.
+    before = {t["name"]: t for t in AnthropicMessageFormatter().format_tool_schemas([MAIL, SEND])}
+    params = _request([LOADED], history, found=[MAIL, SEND])
+    sent = {t["name"]: t for t in params["tools"] if t.get("name", "").startswith("mcp__mail__")}
+    assert sent == before                                   # byte for byte as sent while connected
+    assert all(t["defer_loading"] is True for t in sent.values())
+    assert not any(t.get("description") == GONE_TOOL_DESCRIPTION for t in params["tools"])
+    # They are deferred, so the request carries a search too, and the history is sent as it was.
     assert TOOL_SEARCH_TOOL in params["tools"]
     assert params["messages"][1]["content"][1]["content"]["tool_references"][0]["tool_name"] == "mcp__mail__search"
+
+
+def test_a_saved_definition_is_sent_deferred_even_if_it_was_saved_loaded():
+    loaded_once = ToolSchema(name="mcp__mail__search", description="Search mail.", input_schema={"type": "object"})
+    params = _request([LOADED], [Message.user("find"), _searched(["mcp__mail__search"]), Message.user("again")],
+                      found=[loaded_once])
+    assert [t for t in params["tools"] if t.get("name") == "mcp__mail__search"][0]["defer_loading"] is True
+
+
+def test_a_saved_definition_the_history_never_found_is_not_sent():
+    params = _request([LOADED], found=[MAIL])
+    assert "mcp__mail__search" not in _names(params)
+
+
+def test_a_found_tool_with_no_saved_definition_comes_back_as_a_deferred_stand_in():
+    # A search older than saved definitions: the session kept no copy.
+    history = [Message.user("find mail"), _searched(["mcp__mail__search"]), Message.user("and now?")]
+    params = _request([LOADED], history)
+    stand_ins = [t for t in params["tools"] if t.get("description") == GONE_TOOL_DESCRIPTION]
+    assert [t["name"] for t in stand_ins] == ["mcp__mail__search"]
+    assert stand_ins[0]["defer_loading"] is True
+
+
+def test_a_call_to_a_detached_servers_tool_says_its_server_is_not_connected():
+    from agent_base.tools.registry import ToolRegistry
+
+    envelope = asyncio.run(ToolRegistry().execute("mcp__mail__search", "toolu_1", {}))
+    assert envelope.is_error
+    assert "MCP server 'mail' is not connected" in envelope.error_message
+    other = asyncio.run(ToolRegistry().execute("read_file", "toolu_2", {}))
+    assert other.error_message == "Unknown tool 'read_file'"
 
 
 def test_a_reference_a_client_tool_returned_counts_too():

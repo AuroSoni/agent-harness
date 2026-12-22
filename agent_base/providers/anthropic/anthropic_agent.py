@@ -127,6 +127,7 @@ from agent_base.streaming.meta import (
 )
 from agent_base.streaming.types import TextDelta, ToolResultDelta
 from agent_base.tools.registry import ToolRegistry, stamp_never_ran
+from agent_base.tools.session_deferral import gone_servers, render_gone_servers, stamp_tool_schemas
 from agent_base.tools.tool_types import ToolResultEnvelope, inherit_tool_timing
 
 from .compaction import CompactionConfig, CompactionController
@@ -1036,10 +1037,9 @@ class AnthropicAgent(AgentRuntime):
         if self._compaction_config is not None:
             self.agent_config.compaction_config = self._compaction_config
 
-        # Set tool schemas from registry.
+        # Set tool schemas from registry, as this session sends them.
         if self.tool_registry:
-            self.agent_config.tool_schemas = self.tool_registry.get_schemas()
-            self.agent_config.tool_names = [s.name for s in self.agent_config.tool_schemas]
+            self._stamp_tool_schemas()
 
         self._configure_compaction_controller()
         self._configure_context_externalizer()
@@ -1249,6 +1249,34 @@ class AnthropicAgent(AgentRuntime):
         else:
             self._mcp_surface_dirty = True
 
+    def _stamp_tool_schemas(self, outgoing: list | None = None) -> None:
+        """The registry's tools, as this session sends them: each keeps the
+        ``defer_loading`` it was first stamped with here, and found tools'
+        definitions are saved before they can drop out
+        (``agent_base.tools.session_deferral``). ``outgoing``: tools about to
+        leave the registry, whose copies are saved too."""
+        self.agent_config.tool_schemas = stamp_tool_schemas(
+            self.agent_config, self.tool_registry.get_schemas(), outgoing=outgoing
+        )
+        self.agent_config.tool_names = [s.name for s in self.agent_config.tool_schemas]
+
+    def _note_gone_servers(self, prompt: Message) -> None:
+        """Name, on the run's message, each MCP server the session had and
+        has no longer. Read from the stored config at every run, so it holds
+        however the server went: while the session was live or not, or in the
+        state a fork or a reset restored. Kept on the message, unlike the
+        change notice, so the next run renders the history as it was sent."""
+        gone = gone_servers(self.agent_config)
+        if gone:
+            prompt.contributions.append(
+                Contribution(
+                    slot="system_note",
+                    content=render_gone_servers(gone),
+                    source="agent",
+                    position=ContributionPosition.BEFORE.value,
+                )
+            )
+
     def _apply_mcp_surface(self) -> None:
         self._mcp_surface_dirty = False
         if self._mcp is None or not self._initialized:
@@ -1392,6 +1420,7 @@ class AnthropicAgent(AgentRuntime):
         prompt, turn_start_outcome = await self._run_live_turn_start(prompt)
 
         self.initialize_run(prompt, run_id=pending_run_id)
+        self._note_gone_servers(prompt)
 
         # The run exists from here on, so a failure before the loop (an
         # externalized prompt's sandbox write, a contribution, the
@@ -1527,8 +1556,7 @@ class AnthropicAgent(AgentRuntime):
         # one a warm resume sends (same cached prefix, same behaviour).
         self.agent_config.llm_config = self.config
         if self.tool_registry:
-            self.agent_config.tool_schemas = self.tool_registry.get_schemas()
-            self.agent_config.tool_names = [s.name for s in self.agent_config.tool_schemas]
+            self._stamp_tool_schemas()
 
         # Resume the agent loop.
         return await self._resume_loop(self._active_sink())
@@ -3658,10 +3686,9 @@ class AnthropicAgent(AgentRuntime):
             self.tool_registry.attach_sandbox(self._sandbox)
         self._inject_agent_uuid_to_tools()
         if self.agent_config is not None:
-            self.agent_config.tool_schemas = self.tool_registry.get_schemas()
-            self.agent_config.tool_names = [
-                s.name for s in self.agent_config.tool_schemas
-            ]
+            # The old registry's tools too: one the swap drops keeps its copy
+            # if a search found it, even before any run stamped it.
+            self._stamp_tool_schemas(outgoing=old_registry.get_schemas() if old_registry else None)
         if self._mcp is not None and self._mcp_owned:
             # Record the applied surface; a non-empty diff queues the
             # change notice for the next model-bound turn.

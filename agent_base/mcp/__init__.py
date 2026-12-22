@@ -18,6 +18,7 @@ from .auth import (
     SessionHeadersAuth,
     StaticHeadersAuth,
 )
+from .deferral import DeferralLevel, ToolDeferral
 from .spec import (
     McpHttpSpec,
     McpReconnectPolicy,
@@ -98,6 +99,9 @@ __all__ = [
     "McpServerSpec",
     "McpReconnectPolicy",
     "validate_server_key",
+    # deferral settings (eager)
+    "ToolDeferral",
+    "DeferralLevel",
     # auth (eager)
     "McpAuthProvider",
     "StaticHeadersAuth",

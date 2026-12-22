@@ -109,14 +109,15 @@ async def test_change_after_baseline_queues_exactly_one_notice(monkeypatch):
         await source.aclose()
 
 
-async def test_removal_notice_tells_model_not_to_claim_access(monkeypatch):
+async def test_a_removal_is_in_the_diff_but_not_in_the_change_notice(monkeypatch):
+    """The agent names a server that went on every run's message while it is
+    gone (test_mcp_deferral_session.py), so the one-time notice leaves it out."""
     source = await _started(monkeypatch, {"a": _spec(), "b": _spec()})
     try:
         source.commit_applied()
         await source.remove_server("b")
-        source.commit_applied()
-        notice = source.consume_pending_notice()
-        assert "- b disconnected" in notice and "do not claim access" in notice
+        assert set(source.commit_applied().removed) == {"b"}
+        assert source.consume_pending_notice() is None
     finally:
         await source.aclose()
 

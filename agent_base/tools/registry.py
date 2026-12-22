@@ -18,6 +18,7 @@ from .bundle import ToolBundle
 from .tool_types import ToolResultEnvelope, GenericTextEnvelope, ToolSchema
 from .decorators import ExecutorType
 from .context import CTX_PARAM_NAME
+from .session_deferral import mcp_server_of
 
 from agent_base.logging import get_logger
 
@@ -33,6 +34,19 @@ if TYPE_CHECKING:
 
 
 @functools.lru_cache(maxsize=None)
+def _unknown_tool_message(tool_name: str) -> str:
+    """What a call to an unregistered tool gets back. A name in the MCP shape
+    (``mcp__<server key>__<tool>``) belongs to a server that is not connected
+    now, or no longer offers it: a tool a search found before its server was detached is still
+    defined in requests (``agent_base.tools.session_deferral``), so the model
+    can call it, and learns why it can't run."""
+    key = mcp_server_of(tool_name)
+    if key:
+        return (f"Tool '{tool_name}' is not available: its MCP server '{key}' "
+                f"is not connected, or no longer offers it.")
+    return f"Unknown tool '{tool_name}'"
+
+
 def _accepts_ctx(func: Callable) -> bool:
     """True if ``func`` declares the reserved ``ctx`` injection parameter."""
     try:
@@ -272,7 +286,7 @@ class ToolRegistry:
         """
         if tool_name not in self._tools:
             envelope = ToolResultEnvelope.error(
-                tool_name, tool_id, f"Unknown tool '{tool_name}'"
+                tool_name, tool_id, _unknown_tool_message(tool_name)
             )
             trace_safe("registry.execute.unknown", stamp_never_ran, envelope)
             return envelope

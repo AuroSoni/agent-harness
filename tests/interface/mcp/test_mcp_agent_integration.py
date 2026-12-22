@@ -121,18 +121,18 @@ async def test_change_notice_rides_next_model_bound_user_content(monkeypatch):
     never persisted into context_messages."""
     agent = await _agent(monkeypatch)
     try:
-        await agent.remove_mcp_server("calc")  # idle → applies + queues notice
-        prompt = Message.user("are you connected to calc?")
+        await agent.add_mcp_server("more", _spec())  # idle → applies + queues notice
+        prompt = Message.user("are you connected to more?")
         contributions = await agent._build_runtime_contributions(prompt)
         notes = [c for c in contributions if c.slot == "system_note"]
         assert len(notes) == 1
-        assert "- calc disconnected" in notes[0].content
+        assert "+ more connected" in notes[0].content
         # consumed exactly once — the following turn carries no stale notice
         contributions_2 = await agent._build_runtime_contributions(prompt)
         assert [c for c in contributions_2 if c.slot == "system_note"] == []
         # and the persisted transcript got nothing
         assert all(
-            "calc disconnected" not in repr(vars(m))
+            "more connected" not in repr(vars(m))
             for m in agent.agent_config.context_messages
         )
     finally:
