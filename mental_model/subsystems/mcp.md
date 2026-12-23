@@ -34,6 +34,7 @@ McpServerSpec(
 |---|---|
 | `transport` | `McpStdioSpec(command, args, env, cwd)`, `McpHttpSpec(url, headers, auth)` or `McpSseSpec(url, headers, auth)` |
 | `include_tools`, `exclude_tools` | Filter by the server's own tool names |
+| `check_tools` | The host sees every definition the server lists, before the model does, at each connection and refresh, and returns those the agent may have. If it fails, the connection fails; a refresh keeps the tools already checked |
 | `confirm_destructive` | Tools the server marks destructive become confirmation tools, so a call [pauses](../features/pause-and-resume.md). As for any confirmation tool, the client's reply is the result; the loop does not call the server afterwards |
 | `tool_timeout_s` | Per call |
 | `required` | If the server is not connected after start-up, `initialize()` raises |

@@ -30,7 +30,7 @@ import re
 import time
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal, Mapping
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal, Mapping, Sequence
 
 import anyio
 import httpx
@@ -348,7 +348,7 @@ class _Runner:
                         (info.name, info.version) if info is not None else None
                     )
                 listed = await session.list_tools()
-                self.tools = list(listed.tools)
+                self.tools = await self._handle.checked(listed.tools)
                 self.session = session
                 self.ready.set()
                 await self._stop.wait()
@@ -650,10 +650,15 @@ class McpServerHandle:
             listed = await asyncio.wait_for(
                 runner.session.list_tools(), timeout=self.spec.tool_timeout_s
             )
+            self.tools = await self.checked(listed.tools)
         except Exception:
             return False
-        self.tools = list(listed.tools)
         return True
+
+    async def checked(self, tools: "Sequence[mcp_types.Tool]") -> "list[mcp_types.Tool]":
+        """The listed tools the host lets through (``McpServerSpec.check_tools``)."""
+        check = self.spec.check_tools
+        return list(tools if check is None else await check(list(tools)))
 
     async def aclose(self) -> None:
         self._closing = True

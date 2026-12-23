@@ -22,6 +22,7 @@ from .deferral import DeferralLevel, ToolDeferral
 from .spec import (
     Approve,
     AskUser,
+    CheckTools,
     FileFields,
     McpAddedTool,
     McpFiles,
@@ -116,6 +117,7 @@ __all__ = [
     "ResultDetails",
     "McpPendingCall",
     "Approve",
+    "CheckTools",
     "AskUser",
     "FileFields",
     "validate_server_key",

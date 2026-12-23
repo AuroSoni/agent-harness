@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Literal, Union
 from .deferral import ToolDeferral
 
 if TYPE_CHECKING:
-    from mcp.types import CallToolResult
+    from mcp.types import CallToolResult, Tool
 
     from agent_base.tools.context import ToolContext
 
@@ -214,6 +214,11 @@ class McpAddedTool:
     read_only: bool | None = None
 
 
+#: The host's look at the tools a server lists, each time the list is read
+#: (every connection, and a refresh): it returns those the agent may have.
+CheckTools = Callable[["Sequence[Tool]"], Awaitable["Sequence[Tool]"]]
+
+
 @dataclass
 class McpServerSpec:
     """How this agent uses one MCP server.
@@ -244,6 +249,12 @@ class McpServerSpec:
     never base64. Without it a result's binary file is named and dropped, and a
     base64 argument is the model's to write.
 
+    ``check_tools`` sees every definition the server lists, its description and
+    input schema included, before the model does, so the host can hold back one
+    that isn't what it approved. ``include_tools``/``exclude_tools`` know only
+    names, and still apply to what it returns. If it fails, so does the
+    connection: a definition nobody checked is never used.
+
     ``added_tools`` are the host's own, beside the server's. Where the server
     offers one of the same name, the server's is used.
 
@@ -257,6 +268,7 @@ class McpServerSpec:
     include_tools: list[str] | None = None  # allowlist of REMOTE names; None = all
     exclude_tools: list[str] = field(default_factory=list)
     confirm_destructive: bool = False  # destructiveHint -> needs_confirmation
+    check_tools: CheckTools | None = None  # None: every definition the server lists is taken as it is
     deferral: ToolDeferral | None = None  # the host's deferral settings; None: every tool loaded
     provider: str | None = None  # this server's group in ``deferral.providers``, e.g. every Google server
     files: McpFiles | None = None  # None: files are not passed through the sandbox
