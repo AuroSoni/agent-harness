@@ -141,6 +141,57 @@ class McpQuestion:
 AskUser = Callable[[McpQuestion, "ToolContext | None"], Awaitable["dict[str, Any] | None"]]
 
 
+#: Reads something on the server of a call that is waiting, by a tool the server
+#: marks read-only and its arguments. ``None`` when it couldn't be read.
+LookUp = Callable[[str, "dict[str, Any]"], Awaitable["CallToolResult | None"]]
+
+
+@dataclass(frozen=True)
+class McpPendingCall:
+    """A call the model asked for and the server hasn't seen, as ``approve`` gets it.
+
+    ``look_up`` is for what the arguments only point to. An id says nothing to a
+    person, and the model's word for what it stands for is not the server's.
+    """
+
+    server: str  # the server's key
+    tool: str  # the remote tool, or the host's own (``McpAddedTool``)
+    title: str | None  # as in ``McpFinishedCall``, like the two below
+    read_only: bool | None
+    destructive: bool | None
+    arguments: Mapping[str, Any]  # as the model sent them: a file is its path
+    run_id: str
+    look_up: LookUp
+
+
+#: Decides whether a call goes to the server. ``None`` lets it; a sentence keeps
+#: it back, and is what the model reads as the call's result.
+Approve = Callable[[McpPendingCall, "ToolContext | None"], Awaitable["str | None"]]
+
+
+@dataclass(frozen=True)
+class McpFinishedCall:
+    """A call the server finished without an error, as ``result_details`` gets it.
+
+    ``title``, ``read_only`` and ``destructive`` are what the server says of the
+    tool in its listing, ``None`` where it says nothing. They are the server's
+    word, so only as good as the server.
+    """
+
+    server: str  # the server's key
+    tool: str  # the remote tool, or the host's own (``McpAddedTool``)
+    title: str | None
+    read_only: bool | None
+    destructive: bool | None
+    arguments: Mapping[str, Any]  # as the model sent them: a file is its path
+    result: "CallToolResult"  # with its files already saved to the sandbox
+    run_id: str = ""
+
+
+#: What to keep beside a finished call's result, or ``None`` for nothing.
+ResultDetails = Callable[[McpFinishedCall], "Mapping[str, Any] | None"]
+
+
 @dataclass(frozen=True)
 class McpAddedTool:
     """A tool the host adds to a server, for what the server has no tool for.
@@ -150,7 +201,8 @@ class McpAddedTool:
     call to it calls that tool first, with ``arguments`` made of what the model
     sent, so the server's sign-in, its limits and its questions to the user all
     apply. ``finish`` then makes the tool's result from the server's answer and
-    what the model sent. A call the server refused ends there.
+    what the model sent. A call the server refused ends there. ``read_only``
+    says of it what a server says of its own tools (``readOnlyHint``).
     """
 
     name: str
@@ -159,6 +211,7 @@ class McpAddedTool:
     calls: str  # the remote tool
     arguments: Callable[[dict[str, Any]], dict[str, Any]]
     finish: Callable[["CallToolResult", dict[str, Any]], Awaitable["CallToolResult"]]
+    read_only: bool | None = None
 
 
 @dataclass
@@ -181,12 +234,23 @@ class McpServerSpec:
     the server is told is calling, and may show in its question. Both need
     ``McpHttpSpec.protocol`` 2026-07-28.
 
+    ``approve`` is the host's own say over each call, before the server sees it,
+    such as asking the user. It is asked once per call, with the call's files
+    already read, and may take as long as it needs: no timeout covers it. If it
+    fails, the call is not made. A server's own question (``ask_user``) comes
+    after it and is not replaced by it.
+
     ``files`` passes files through the sandbox, so the model handles paths and
     never base64. Without it a result's binary file is named and dropped, and a
     base64 argument is the model's to write.
 
     ``added_tools`` are the host's own, beside the server's. Where the server
     offers one of the same name, the server's is used.
+
+    ``result_details`` lets the host keep something of its own with each result,
+    such as a card for what the call made. It joins the result's ``details``,
+    which the stream and the conversation log carry to the clients and the model
+    never sees. If it fails, the result goes on without it.
     """
 
     transport: McpTransportSpec
@@ -198,6 +262,8 @@ class McpServerSpec:
     files: McpFiles | None = None  # None: files are not passed through the sandbox
     added_tools: Sequence[McpAddedTool] = ()  # the host's own tools on this server
     ask_user: AskUser | None = None  # None: the server can't ask the user anything
+    approve: Approve | None = None  # None: every call the model makes goes to the server
+    result_details: ResultDetails | None = None  # the host's own details on each result
     client_name: str = "agent-base"
     tool_timeout_s: float = 60.0  # per tools/call round-trip
     required: bool = False  # True: connect failure fails initialize()

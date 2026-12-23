@@ -297,4 +297,4 @@ def _path_property() -> dict[str, Any]:
     return {"type": "string", "description": "The absolute path of a file in the sandbox. The file itself is sent."}
 
 
-__all__ = ["FILE_PATH", "FileArgumentError", "FileArguments", "safe_name", "save_result_files"]
+__all__ = ["FILE_PATH", "FileArgumentError", "FileArguments", "json_payload", "safe_name", "save_result_files"]

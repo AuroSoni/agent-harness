@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Mapping
 
 from agent_base.core.types import ContentBlock, ImageContent, TextContent
 from agent_base.logging import get_logger
@@ -49,6 +49,18 @@ if TYPE_CHECKING:
     import mcp.types as mcp_types
 
 logger = get_logger(__name__)
+
+#: In a result's details: the host kept the call back, so the server never saw it.
+NOT_APPROVED_DETAIL = "not_approved"
+
+
+def kept_back_envelope(tool_name: str, tool_id: str, why: str) -> ToolResultEnvelope:
+    """The result of a call the host didn't approve. An error to the model, so
+    it never reads as done; its details tell a client nothing broke."""
+    return ToolResultEnvelope.from_blocks(
+        context_blocks=[TextContent(text=f"Error: {why}")], log_summary=why, log_blocks=[TextContent(text=why)],
+        details={NOT_APPROVED_DETAIL: True}, tool_name=tool_name, tool_id=tool_id, is_error=True,
+    )
 
 #: What an over-budget JSON result may take in context: the notice, the
 #: outline and the abridged copy together. Well under the budget itself: the
@@ -267,11 +279,13 @@ async def result_to_envelope(
     ctx: "ToolContext | None" = None,
     max_chars: int = DEFAULT_EMIT_MAX_CHARS,
     preview_chars: int = DEFAULT_JSON_PREVIEW_CHARS,
+    host_details: Mapping[str, Any] | None = None,
 ) -> ToolResultEnvelope:
     """Convert one MCP tool result into a registry-native envelope.
 
     Without a ``ctx`` there is nowhere to save an overflow, so nothing is cut.
-    ``preview_chars`` never exceeds ``max_chars``.
+    ``preview_chars`` never exceeds ``max_chars``. ``host_details`` join the
+    envelope's details; the library's own (``spilled``) win.
     """
     if result.isError:
         message = _text_of(result)
@@ -382,7 +396,7 @@ async def result_to_envelope(
     return ToolResultEnvelope.from_blocks(
         context_blocks=context_blocks,
         log_summary=(" ".join(summary_parts)[:200] or f"{tool_name} result"),
-        details=details,
+        details={**(host_details or {}), **details},
         tool_name=tool_name,
         tool_id=tool_id,
     )

@@ -20,17 +20,21 @@ from .auth import (
 )
 from .deferral import DeferralLevel, ToolDeferral
 from .spec import (
+    Approve,
     AskUser,
     FileFields,
     McpAddedTool,
     McpFiles,
+    McpFinishedCall,
     McpHttpSpec,
+    McpPendingCall,
     McpQuestion,
     McpReconnectPolicy,
     McpServerSpec,
     McpSseSpec,
     McpStdioSpec,
     McpTransportSpec,
+    ResultDetails,
     validate_server_key,
 )
 
@@ -67,6 +71,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "McpAuthRequiredError": ".oauth",
     # convert.py
     "result_to_envelope": ".convert",
+    # files.py
+    "json_payload": ".files",
 }
 
 
@@ -106,6 +112,10 @@ __all__ = [
     "McpReconnectPolicy",
     "McpFiles",
     "McpAddedTool",
+    "McpFinishedCall",
+    "ResultDetails",
+    "McpPendingCall",
+    "Approve",
     "AskUser",
     "FileFields",
     "validate_server_key",

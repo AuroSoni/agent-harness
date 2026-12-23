@@ -9,6 +9,9 @@ injected clock with full jitter bounds.
 from __future__ import annotations
 
 import asyncio
+import json
+
+import httpx
 
 from agent_base.mcp import BearerTokenAuth, McpHttpSpec, McpServerSpec, StaticHeadersAuth
 from agent_base.mcp.source import McpServerHandle, McpToolSource
@@ -231,5 +234,95 @@ async def test_single_flight_one_on_unauthorized_per_outage():
         )
         assert all(not e.is_error for e in envelopes)
         assert refreshes["n"] == 1  # exactly one refresh for the outage
+    finally:
+        await handle.aclose()
+
+
+class ForgetfulServer(JsonHttpMcpHandler):
+    """Knows only the sessions it opened since it last started; answers 404 to any other."""
+
+    def __init__(self, *, always_forgets: bool = False, refuses: bool = False):
+        super().__init__()
+        self.opened = 0
+        self.known: set[str] = set()
+        self.always_forgets = always_forgets
+        self.refuses = refuses
+
+    def restart(self) -> None:
+        self.known.clear()
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.method == "POST" else {}
+        method = body.get("method", "")
+        if method == "initialize":
+            self.opened += 1
+            session = f"sess-{self.opened}"
+            self.known.add(session)
+            response = super().__call__(request)
+            response.headers["mcp-session-id"] = session
+            return response
+        if method.startswith("tools/call") and self.always_forgets:
+            self.requests.append(method)
+            return httpx.Response(404)
+        if method and request.headers.get("mcp-session-id") not in self.known:
+            self.requests.append(method)
+            return httpx.Response(404)
+        if method == "tools/call" and self.refuses:
+            self.requests.append(method)
+            return httpx.Response(200, json={
+                "jsonrpc": "2.0", "id": body["id"], "error": {"code": -32602, "message": "No such thing."}})
+        response = super().__call__(request)
+        if method == "tools/list":
+            listed = json.loads(response.content)
+            listed["result"]["tools"][0]["annotations"] = {"readOnlyHint": True}
+            return httpx.Response(200, json=listed)
+        return response
+
+
+async def test_a_look_up_on_a_forgotten_session_opens_a_new_one_and_the_waiting_call_goes_on_it():
+    server = ForgetfulServer()
+    handle = McpServerHandle("restarted", _http_spec(server))
+    try:
+        assert await handle.connect(timeout=5)
+        server.restart()
+        found = await handle.look_up("ping", {})
+        assert found is not None and found.content[0].text == "pong"
+        assert (server.opened, handle.state) == (2, "connected")
+        envelope = await handle.call("ping", {}, registered_name="mcp__restarted__ping")
+        assert not envelope.is_error and server.opened == 2
+    finally:
+        await handle.aclose()
+
+
+async def test_look_ups_at_once_on_a_forgotten_session_share_one_reconnect():
+    server = ForgetfulServer()
+    handle = McpServerHandle("restarted", _http_spec(server))
+    try:
+        assert await handle.connect(timeout=5)
+        server.restart()
+        found = await asyncio.gather(*(handle.look_up("ping", {}) for _ in range(3)))
+        assert all(f is not None for f in found) and server.opened == 2
+    finally:
+        await handle.aclose()
+
+
+async def test_a_look_up_tries_a_lost_session_once_more_and_no_further():
+    server = ForgetfulServer(always_forgets=True)
+    handle = McpServerHandle("gone", _http_spec(server))
+    try:
+        assert await handle.connect(timeout=5)
+        assert await handle.look_up("ping", {}) is None
+        assert (server.opened, server.requests.count("tools/call")) == (2, 2)
+    finally:
+        await handle.aclose()
+
+
+async def test_a_look_up_the_server_refuses_keeps_its_session():
+    server = ForgetfulServer(refuses=True)
+    handle = McpServerHandle("strict", _http_spec(server))
+    try:
+        assert await handle.connect(timeout=5)
+        assert await handle.look_up("ping", {}) is None
+        assert (server.opened, server.requests.count("tools/call"), handle.state) == (1, 1, "connected")
     finally:
         await handle.aclose()

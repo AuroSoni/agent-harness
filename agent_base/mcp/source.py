@@ -30,10 +30,12 @@ import re
 import time
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal, Mapping
 
+import anyio
 import httpx
 import mcp.types as mcp_types
+from mcp import McpError
 
 from agent_base.logging import get_logger
 from agent_base.observability import (
@@ -44,12 +46,14 @@ from agent_base.observability import (
 from agent_base.streaming.meta import Custom
 from agent_base.tools.tool_types import ToolResultEnvelope, ToolSchema
 
-from .convert import result_to_envelope
+from .convert import kept_back_envelope, result_to_envelope
 from .files import FileArgumentError, FileArguments, save_result_files
 from .stateless import InputRequired, StatelessSession
 from .spec import (
     McpAddedTool,
+    McpFinishedCall,
     McpHttpSpec,
+    McpPendingCall,
     McpQuestion,
     McpServerSpec,
     McpSseSpec,
@@ -76,8 +80,16 @@ CONNECT_TIMEOUT_S = 30.0
 #: How often one call may come back with another question for the user.
 MAX_QUESTIONS = 5
 
+#: Bound on reading something for a call that waits (``McpPendingCall.look_up``).
+LOOK_UP_TIMEOUT_S = 20.0
+
+#: What the model reads when the host couldn't decide on a call.
+NOT_APPROVED = "The user couldn't be asked to approve this, so it was not done."
+
 #: Makes a call's result from the server's answer (``McpAddedTool.finish``).
 Finish = Callable[["mcp_types.CallToolResult"], Awaitable["mcp_types.CallToolResult"]]
+#: The host's own details on a finished call's result (``McpServerSpec.result_details``).
+Details = Callable[["mcp_types.CallToolResult"], "Mapping[str, Any] | None"]
 
 _NAME_SANITIZE_RE = re.compile(r"[^a-zA-Z0-9_-]")
 _PROVIDER_NAME_MAX = 64
@@ -192,6 +204,34 @@ def _classify_auth_failure(exc: BaseException | None) -> McpAuthChallenge | None
                     scope=extract_field_from_www_auth(response, "scope"),
                 )
     return None
+
+
+#: The MCP client's codes for a session the server no longer knows (its answer
+#: to a 404; positive, and so not JSON-RPC's own) and for a closed connection.
+_LOST_SESSION_CODES = frozenset({32600, mcp_types.CONNECTION_CLOSED})
+
+
+def _connection_lost(exc: BaseException) -> bool:
+    """The connection is gone, as against the server refusing the request."""
+    if isinstance(exc, McpError):
+        return exc.error.code in _LOST_SESSION_CODES
+    return isinstance(exc, (httpx.TransportError, anyio.ClosedResourceError, anyio.BrokenResourceError))
+
+
+async def _while_open(runner: "_Runner", call: Awaitable[Any], timeout: float) -> Any:
+    """The call's answer, or ``ClosedResourceError`` as soon as its session
+    closes under it (another call reconnected): no answer can come any more, and
+    the client would only wait out the time."""
+    asked, closed = asyncio.ensure_future(call), asyncio.ensure_future(runner.stopped.wait())
+    try:
+        done, _ = await asyncio.wait({asked, closed}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        if asked in done:
+            return asked.result()
+        raise anyio.ClosedResourceError if closed in done else asyncio.TimeoutError
+    finally:
+        asked.cancel()
+        closed.cancel()
+        await asyncio.gather(asked, closed, return_exceptions=True)
 
 
 def _describe_failure(exc: BaseException | None) -> str:
@@ -643,12 +683,15 @@ class McpServerHandle:
         tool_id: str = "",
         ctx: "ToolContext | None" = None,
         finish: Finish | None = None,
+        details: Details | None = None,
     ) -> ToolResultEnvelope:
         """One remote tool call — ALWAYS returns an envelope: a dead
         server degrades that call, never the turn. ``finish`` makes the result
-        from the server's answer (``McpAddedTool``)."""
+        from the server's answer (``McpAddedTool``); ``details`` adds the
+        host's own to a result that isn't an error."""
         envelope = await self._call_attempt(
-            remote_name, arguments, registered_name=registered_name, tool_id=tool_id, ctx=ctx, finish=finish
+            remote_name, arguments, registered_name=registered_name, tool_id=tool_id, ctx=ctx,
+            finish=finish, details=details,
         )
         return envelope
 
@@ -661,6 +704,7 @@ class McpServerHandle:
         tool_id: str,
         ctx: "ToolContext | None",
         finish: Finish | None = None,
+        details: Details | None = None,
         retried: bool = False,
     ) -> ToolResultEnvelope:
         reason = self._fail_fast_reason()
@@ -757,6 +801,7 @@ class McpServerHandle:
                 tool_id=tool_id,
                 ctx=ctx,
                 finish=finish,
+                details=details,
                 retried=retried,
             )
         if finish is not None and not result.isError:
@@ -766,8 +811,16 @@ class McpServerHandle:
                 result, tool=remote_name if finish is None else registered_name,
                 sandbox=getattr(ctx, "sandbox", None), files=self.spec.files,
             )
+        host_details = None
+        if details is not None and not result.isError:
+            try:
+                host_details = details(result)
+            except Exception:
+                logger.warning(
+                    "mcp_result_details_failed", server=self.name, tool_name=remote_name, exc_info=True
+                )
         envelope = await result_to_envelope(
-            result, tool_name=registered_name, tool_id=tool_id, ctx=ctx
+            result, tool_name=registered_name, tool_id=tool_id, ctx=ctx, host_details=host_details
         )
         observe(
             "mcp_call",
@@ -779,6 +832,42 @@ class McpServerHandle:
             outcome="ok",
         )
         return envelope
+
+    async def look_up(
+        self, remote_name: str, arguments: dict[str, Any]
+    ) -> "mcp_types.CallToolResult | None":
+        """What a read-only tool of this server says, for the host to describe a
+        waiting call by. ``None`` when it can't be read, the server's asking the
+        user for leave included: one question at a time."""
+        tool = next((t for t in self.tools if t.name == remote_name), None)
+        if getattr(getattr(tool, "annotations", None), "readOnlyHint", None) is not True:
+            return None
+        timeout = min(self.spec.tool_timeout_s, LOOK_UP_TIMEOUT_S)
+        for retried in (False, True):
+            if self._fail_fast_reason() is not None:
+                return None
+            if self.state != "connected" and not await self._ensure_connect_flight(timeout=timeout):
+                return None
+            runner = self._runner
+            if runner is None or runner.session is None:
+                return None
+            try:
+                result = await _while_open(runner, runner.session.call_tool(remote_name, arguments), timeout)
+            except Exception as exc:
+                logger.warning(
+                    "mcp_look_up_failed", server=self.name, tool_name=remote_name,
+                    error_type=type(exc).__name__, retried=retried,
+                )
+                if retried or not _connection_lost(exc):
+                    return None
+                # The server forgot the session (it restarted, say). It only
+                # reads, so it is safe to ask again on a new one; and the call
+                # that waits then goes out on that one too.
+                if self.state == "connected" and self._runner is runner:
+                    self._set_state("reconnecting", error=_describe_failure(exc))
+                continue
+            return None if isinstance(result, InputRequired) or result.isError else result
+        return None
 
     async def _ask_user(
         self, needed: InputRequired, remote_name: str, ctx: "ToolContext | None"
@@ -820,6 +909,7 @@ class McpServerHandle:
         tool_id: str,
         ctx: "ToolContext | None",
         finish: Finish | None,
+        details: Details | None,
         retried: bool,
     ) -> ToolResultEnvelope:
         # The transport usually died with the interesting exception captured
@@ -844,6 +934,7 @@ class McpServerHandle:
                         tool_id=tool_id,
                         ctx=ctx,
                         finish=finish,
+                        details=details,
                         retried=True,  # retry exactly once
                     )
             self._set_state(
@@ -1014,13 +1105,45 @@ class McpToolSource:
             if file_arguments:
                 description, input_schema = file_arguments.description, file_arguments.schema
 
+        describe, approve = handle.spec.result_details, handle.spec.approve
+        # What the host is told of the tool, before a call and after it.
+        known: dict[str, Any] = {
+            "server": handle.name,
+            "tool": remote_name,
+            "title": getattr(tool, "title", None) or getattr(annotations, "title", None),
+            "read_only": getattr(annotations, "readOnlyHint", None),
+            "destructive": getattr(annotations, "destructiveHint", None),
+        }
+
+        async def _refused(sent: dict[str, Any], ctx: "ToolContext | None") -> str | None:
+            """Why the host keeps a call back; ``None`` when it may go."""
+            if approve is None:
+                return None
+            try:
+                return await approve(McpPendingCall(
+                    **known, arguments=sent, run_id=getattr(ctx, "run_id", "") or "", look_up=handle.look_up,
+                ), ctx)
+            except Exception:
+                logger.warning("mcp_approve_failed", server=handle.name, tool_name=remote_name, exc_info=True)
+                return NOT_APPROVED
+
         async def _invoke(ctx: "ToolContext | None" = None, **kwargs: Any) -> ToolResultEnvelope:
             tool_id = getattr(ctx, "tool_call_id", "") or ""
+            sent = dict(kwargs)
+            details: Details | None = None
+            if describe is not None:
+                def details(result: "mcp_types.CallToolResult") -> "Mapping[str, Any] | None":
+                    return describe(McpFinishedCall(
+                        **known, arguments=sent, result=result, run_id=getattr(ctx, "run_id", "") or ""))
             if file_arguments:
                 try:
                     kwargs = await file_arguments.fill(kwargs, getattr(ctx, "sandbox", None))
                 except FileArgumentError as exc:
                     return ToolResultEnvelope.error(registered_name, tool_id, str(exc))
+            # Last, so that what is approved is what goes: the files are read by now.
+            refused = await _refused(sent, ctx)
+            if refused is not None:
+                return kept_back_envelope(registered_name, tool_id, refused)
             if added is not None:
                 return await handle.call(
                     added.calls,
@@ -1029,6 +1152,7 @@ class McpToolSource:
                     tool_id=tool_id,
                     ctx=ctx,
                     finish=lambda answer: added.finish(answer, kwargs),
+                    details=details,
                 )
             return await handle.call(
                 remote_name,
@@ -1036,6 +1160,7 @@ class McpToolSource:
                 registered_name=registered_name,
                 tool_id=tool_id,
                 ctx=ctx,
+                details=details,
             )
 
         deferral = handle.spec.deferral
@@ -1067,7 +1192,8 @@ class McpToolSource:
                 continue
             offered = self._filtered_remote_tools(handle.spec, handle.tools)
             own = [
-                (mcp_types.Tool(name=a.name, description=a.description, inputSchema=a.input_schema), a)
+                (mcp_types.Tool(name=a.name, description=a.description, inputSchema=a.input_schema,
+                                annotations=mcp_types.ToolAnnotations(readOnlyHint=a.read_only)), a)
                 for a in self._added_tools(handle.spec, offered)
             ]
             for tool, added in [(tool, None) for tool in offered] + own:
