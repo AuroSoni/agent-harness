@@ -218,16 +218,21 @@ def _connection_lost(exc: BaseException) -> bool:
     return isinstance(exc, (httpx.TransportError, anyio.ClosedResourceError, anyio.BrokenResourceError))
 
 
+class _ClosedUnderCall(anyio.ClosedResourceError):
+    """The connection closed while a call waited for its answer. Whether the
+    server had acted on it by then isn't known, so it is never sent again."""
+
+
 async def _while_open(runner: "_Runner", call: Awaitable[Any], timeout: float) -> Any:
-    """The call's answer, or ``ClosedResourceError`` as soon as its session
-    closes under it (another call reconnected): no answer can come any more, and
-    the client would only wait out the time."""
+    """The call's answer, or ``_ClosedUnderCall`` as soon as its session closes
+    under it (another call reconnected, or the sign-in ended): no answer can come
+    any more, and the client would only wait out the time."""
     asked, closed = asyncio.ensure_future(call), asyncio.ensure_future(runner.stopped.wait())
     try:
         done, _ = await asyncio.wait({asked, closed}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
         if asked in done:
             return asked.result()
-        raise anyio.ClosedResourceError if closed in done else asyncio.TimeoutError
+        raise _ClosedUnderCall if closed in done else asyncio.TimeoutError
     finally:
         asked.cancel()
         closed.cancel()
@@ -743,14 +748,15 @@ class McpServerHandle:
                     tool_id=tool_id,
                     retried=retried,
                 ):
-                    result = await asyncio.wait_for(
+                    result = await _while_open(
+                        runner,
                         runner.session.call_tool(
                             remote_name,
                             arguments,
                             meta={"nova_observer": observation_meta} if observation_meta else None,
                             **answered,
                         ),
-                        timeout=timeout,
+                        timeout,
                     )
                 if not isinstance(result, InputRequired):
                     break
@@ -800,6 +806,7 @@ class McpServerHandle:
             )
             return await self._handle_call_failure(
                 exc,
+                runner,
                 remote_name,
                 arguments,
                 registered_name=registered_name,
@@ -907,6 +914,7 @@ class McpServerHandle:
     async def _handle_call_failure(
         self,
         exc: BaseException,
+        runner: _Runner,
         remote_name: str,
         arguments: dict[str, Any],
         *,
@@ -919,11 +927,20 @@ class McpServerHandle:
     ) -> ToolResultEnvelope:
         # The transport usually died with the interesting exception captured
         # by the runner; the in-call exception is a closed-stream symptom.
-        runner = self._runner
-        root: BaseException = exc
-        if runner is not None and runner.failure is not None:
-            root = runner.failure
+        root: BaseException = runner.failure if runner.failure is not None else exc
         challenge = _classify_auth_failure(root)
+        interrupted = None
+        if isinstance(exc, _ClosedUnderCall):
+            interrupted = self._error_envelope(
+                registered_name,
+                tool_id,
+                f"MCP tool call '{remote_name}' was interrupted: its connection closed before an "
+                "answer came, so it may or may not have gone through.",
+                raised=exc,
+            )
+            if self._runner is not runner:
+                # The connection was replaced or closed on purpose: not this call's to mend.
+                return interrupted
 
         if challenge is not None:
             refreshed = await self._single_flight_unauthorized()
@@ -931,6 +948,8 @@ class McpServerHandle:
                 reconnected = await self._ensure_connect_flight(
                     timeout=self.spec.tool_timeout_s
                 )
+                if reconnected and interrupted is not None:
+                    return interrupted
                 if reconnected:
                     return await self._call_attempt(
                         remote_name,
@@ -948,7 +967,7 @@ class McpServerHandle:
             return self._error_envelope(
                 registered_name,
                 tool_id,
-                f"MCP server '{self.name}' rejected credentials (needs_auth).",
+                f"MCP server '{self.name}' requires (re-)authorization (needs_auth).",
                 raised=exc,
             )
 

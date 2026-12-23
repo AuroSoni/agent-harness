@@ -236,10 +236,16 @@ class FakeAuthServer:
         pkce_supported: bool = True,
         cimd_supported: bool = False,
         rotate_refresh_tokens: bool = True,
+        auth_methods: list[str] | None = None,
+        grant_types: list[str] | None = ("authorization_code", "refresh_token"),
+        refuses_registration: bool = False,
     ):
         self.pkce_supported = pkce_supported
         self.cimd_supported = cimd_supported
         self.rotate = rotate_refresh_tokens
+        self.auth_methods = auth_methods
+        self.grant_types = grant_types
+        self.refuses_registration = refuses_registration
         self.issued: list[dict] = []
         self.grants: list[dict] = []
         self.valid_refresh = "refresh-0"
@@ -256,8 +262,11 @@ class FakeAuthServer:
             "token_endpoint": "https://as.example/token",
             "registration_endpoint": "https://as.example/register",
             "response_types_supported": ["code"],
-            "grant_types_supported": ["authorization_code", "refresh_token"],
         }
+        if self.auth_methods is not None:
+            data["token_endpoint_auth_methods_supported"] = self.auth_methods
+        if self.grant_types is not None:
+            data["grant_types_supported"] = list(self.grant_types)
         if self.pkce_supported:
             data["code_challenge_methods_supported"] = ["S256"]
         if self.cimd_supported:
@@ -282,15 +291,11 @@ class FakeAuthServer:
             return httpx.Response(404)
         if path == "/register" and request.method == "POST":
             body = json.loads(request.content)
+            if self.refuses_registration:
+                return httpx.Response(400, json={"error": "invalid_client_metadata"})
             self.issued.append(body)
-            return httpx.Response(
-                201,
-                json={
-                    **body,
-                    "client_id": "dcr-client-1",
-                    "client_secret": "dcr-secret-1",
-                },
-            )
+            secret = {} if body["token_endpoint_auth_method"] == "none" else {"client_secret": "dcr-secret-1"}
+            return httpx.Response(201, json={**body, "client_id": "dcr-client-1", **secret})
         if path == "/token" and request.method == "POST":
             form = dict(pair.split("=", 1) for pair in request.content.decode().split("&"))
             form = {k: httpx.URL(f"http://x/?v={v}").params["v"] for k, v in form.items()}

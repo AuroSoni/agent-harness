@@ -14,6 +14,7 @@ import json
 import httpx
 
 from agent_base.mcp import BearerTokenAuth, McpHttpSpec, McpServerSpec, StaticHeadersAuth
+from agent_base.mcp.oauth import McpAuthRequiredError
 from agent_base.mcp.source import McpServerHandle, McpToolSource
 
 from ._fakes import JsonHttpMcpHandler, NoSleep, make_fastmcp, use_fake_server
@@ -234,6 +235,94 @@ async def test_single_flight_one_on_unauthorized_per_outage():
         )
         assert all(not e.is_error for e in envelopes)
         assert refreshes["n"] == 1  # exactly one refresh for the outage
+    finally:
+        await handle.aclose()
+
+
+async def test_a_sign_in_that_ends_mid_chat_fails_the_call_at_once():
+    """Nothing to renew it with: the provider raises before a request goes out,
+    which closes the connection under the call. It used to wait out its time."""
+    handler = JsonHttpMcpHandler()
+    ended = False
+
+    class RunsOut:
+        async def headers(self):
+            if ended:
+                raise McpAuthRequiredError("Token expired and no refresh_token")
+            return {"Authorization": "Bearer t"}
+
+        async def on_unauthorized(self):
+            return False
+
+    handle = McpServerHandle("short", _http_spec(handler, auth=RunsOut(), tool_timeout_s=30))
+    try:
+        assert await handle.connect(timeout=5)
+        ended = True
+        envelopes = await asyncio.wait_for(
+            asyncio.gather(*(handle.call("ping", {}, registered_name="x") for _ in range(2))), timeout=5
+        )
+        assert all(e.is_error and "needs_auth" in e.error_message for e in envelopes)
+        assert handle.state == "needs_auth" and "tools/call" not in handler.requests
+        ended = False  # they signed in again
+        assert await handle.reconnect(timeout=5)
+        assert not (await handle.call("ping", {}, registered_name="x")).is_error
+    finally:
+        await handle.aclose()
+
+
+async def test_a_sign_in_renewed_after_the_connection_closed_keeps_the_server():
+    """The call that met it ends, unsent; the member isn't asked to sign in."""
+    handler = JsonHttpMcpHandler()
+    ended = False
+
+    class RenewsLate:
+        async def headers(self):
+            if ended:
+                raise McpAuthRequiredError("Token expired")
+            return {"Authorization": "Bearer t"}
+
+        async def on_unauthorized(self):
+            nonlocal ended
+            ended = False
+            return True
+
+    handle = McpServerHandle("late", _http_spec(handler, auth=RenewsLate(), tool_timeout_s=30))
+    try:
+        assert await handle.connect(timeout=5)
+        ended = True
+        envelope = await asyncio.wait_for(handle.call("ping", {}, registered_name="x"), timeout=5)
+        assert envelope.is_error and "may or may not have gone through" in envelope.error_message
+        assert handle.state == "connected" and "tools/call" not in handler.requests
+        assert not (await handle.call("ping", {}, registered_name="x")).is_error
+    finally:
+        await handle.aclose()
+
+
+async def test_a_call_whose_connection_is_replaced_ends_and_is_not_sent_again():
+    """Another caller reconnected while it ran. The server may have acted on it,
+    so it says so, and the new connection is left alone."""
+    reached, handler = asyncio.Event(), JsonHttpMcpHandler()
+
+    class NeverAnswers(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if b'"tools/call"' in request.content:
+                handler.requests.append("tools/call")
+                reached.set()
+                await asyncio.Event().wait()
+            return handler(request)
+
+    spec = McpServerSpec(
+        transport=McpHttpSpec(url="http://fake/mcp", httpx_transport_factory=NeverAnswers), tool_timeout_s=30
+    )
+    handle = McpServerHandle("replaced", spec)
+    try:
+        assert await handle.connect(timeout=5)
+        waiting = asyncio.create_task(handle.call("ping", {}, registered_name="x"))
+        await asyncio.wait_for(reached.wait(), timeout=5)
+        assert await handle.reconnect(timeout=5)
+        envelope = await asyncio.wait_for(waiting, timeout=5)
+        assert envelope.is_error and "may or may not have gone through" in envelope.error_message
+        assert (handle.state, handler.requests.count("tools/call")) == ("connected", 1)
     finally:
         await handle.aclose()
 

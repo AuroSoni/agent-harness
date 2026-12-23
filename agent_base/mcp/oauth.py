@@ -27,6 +27,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from mcp.client.auth.exceptions import OAuthFlowError
 from mcp.client.auth.oauth2 import PKCEParameters
 from mcp.client.auth.utils import (
     build_oauth_authorization_server_metadata_discovery_urls,
@@ -342,6 +343,30 @@ async def discover(
             await client.aclose()
 
 
+def _registration(metadata: OAuthMetadata, redirect_uri: str, client_name: str) -> OAuthClientMetadata:
+    """What to register as, within what the AS says it takes.
+
+    A client with a secret, unless the AS lists only ``none`` (public clients,
+    which PKCE alone protects). Refresh tokens, unless it lists its grant types
+    without them. An AS that lists nothing is asked for both.
+    """
+    methods = metadata.token_endpoint_auth_methods_supported or []
+    public = "none" in methods and not any(m.startswith("client_secret_") for m in methods)
+    grants = metadata.grant_types_supported
+    return OAuthClientMetadata.model_validate(
+        {
+            "redirect_uris": [redirect_uri],
+            "client_name": client_name,
+            "grant_types": [
+                "authorization_code",
+                *(["refresh_token"] if not grants or "refresh_token" in grants else []),
+            ],
+            "response_types": ["code"],
+            "token_endpoint_auth_method": "none" if public else "client_secret_post",
+        }
+    )
+
+
 async def register_client(
     info: AuthServerInfo,
     redirect_uri: str,
@@ -356,28 +381,24 @@ async def register_client(
     ``client_metadata_url`` is supplied, the URL becomes the ``client_id``
     with **no registration round-trip**. Otherwise falls back to RFC 7591
     dynamic client registration. Consumers with pre-registered credentials
-    skip this helper entirely and build ``ClientCreds`` directly.
+    skip this helper entirely and build ``ClientCreds`` directly. Raises
+    ``McpOAuthError`` when the AS refuses the registration.
     """
     if client_metadata_url and should_use_client_metadata_url(info.metadata, client_metadata_url):
         return ClientCreds.for_metadata_url(client_metadata_url, [redirect_uri])
 
-    client_metadata = OAuthClientMetadata.model_validate(
-        {
-            "redirect_uris": [redirect_uri],
-            "client_name": client_name,
-            "grant_types": ["authorization_code", "refresh_token"],
-            "response_types": ["code"],
-            "token_endpoint_auth_method": "client_secret_post",
-        }
-    )
     request = create_client_registration_request(
-        info.metadata, client_metadata, str(info.metadata.issuer)
+        info.metadata,
+        _registration(info.metadata, redirect_uri, client_name),
+        str(info.metadata.issuer),
     )
     own_client = http_client is None
     client = http_client or httpx.AsyncClient(follow_redirects=True)
     try:
         response = await client.send(request)
-        sdk_info = await handle_registration_response(response)  # raises OAuthRegistrationError
+        sdk_info = await handle_registration_response(response)
+    except OAuthFlowError as exc:
+        raise McpOAuthError(str(exc)) from exc
     finally:
         if own_client:
             await client.aclose()
@@ -457,6 +478,8 @@ async def _token_grant(
                 f"Token endpoint returned {response.status_code}: {body!r}"
             )
         token = await handle_token_response_scopes(response)
+    except OAuthFlowError as exc:
+        raise McpOAuthError(str(exc)) from exc
     finally:
         if own_client:
             await client.aclose()

@@ -75,6 +75,39 @@ async def test_register_client_uses_dcr_when_no_cimd():
     assert auth_server.issued  # a registration round-trip happened
 
 
+@pytest.mark.parametrize(
+    "lists, method, grants",
+    [
+        # Nothing said: a secret and refresh tokens, as most servers take.
+        ({"auth_methods": None, "grant_types": None},
+         "client_secret_post", ["authorization_code", "refresh_token"]),
+        ({"auth_methods": ["none", "client_secret_basic"]},
+         "client_secret_post", ["authorization_code", "refresh_token"]),
+        ({"auth_methods": ["none"]}, "none", ["authorization_code", "refresh_token"]),
+        ({"auth_methods": ["none"], "grant_types": ["authorization_code"]}, "none", ["authorization_code"]),
+    ],
+)
+async def test_a_client_registers_as_what_the_server_takes(lists, method, grants):
+    auth_server = FakeAuthServer(**lists)
+    info = await _info(auth_server)
+    async with auth_server.http_client() as client:
+        creds = await register_client(info, "https://app.example/callback", http_client=client)
+        _, pending = build_authorize_url(info, creds, "https://app.example/callback")
+        await exchange_code(info, creds, pending, "good-code", http_client=client)
+    (asked,) = auth_server.issued
+    assert (asked["token_endpoint_auth_method"], asked["grant_types"]) == (method, grants)
+    assert ("client_secret" in auth_server.grants[0]) == (method != "none")
+    assert ClientCreds.from_dict(creds.to_dict()) == creds
+
+
+async def test_a_refused_registration_is_this_modules_own_error():
+    auth_server = FakeAuthServer(refuses_registration=True)
+    info = await _info(auth_server)
+    async with auth_server.http_client() as client:
+        with pytest.raises(McpOAuthError, match="invalid_client_metadata"):
+            await register_client(info, "https://app.example/callback", http_client=client)
+
+
 async def test_register_client_prefers_cimd_with_no_round_trip():
     auth_server = FakeAuthServer(cimd_supported=True)
     info = await _info(auth_server)

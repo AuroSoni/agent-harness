@@ -42,7 +42,7 @@ McpServerSpec(
 
 Server keys are letters, digits, `_` and `-`, with no double underscore.
 
-**Auth** is a provider object with `headers()` and `on_unauthorized()`: `StaticHeadersAuth`, `BearerTokenAuth`, `SessionHeadersAuth`, `ClientCredentialsOAuth`, and `OAuthTokenAuth`, which reads and writes tokens through a `TokenStore` the host implements.
+**Auth** is a provider object with `headers()` and `on_unauthorized()`: `StaticHeadersAuth`, `BearerTokenAuth`, `SessionHeadersAuth`, `ClientCredentialsOAuth`, and `OAuthTokenAuth`, which reads and writes tokens through a `TokenStore` the host implements. For its sign-in, `register_client` registers the host as what the authorization server says it takes: with a secret, unless the server takes only clients without one.
 
 ## Discovery and naming
 
@@ -70,6 +70,7 @@ stateDiagram-v2
 
 - Reconnects back off exponentially with jitter, up to `max_attempts`.
 - A 401 during a call triggers one `on_unauthorized()`, a reconnect and one retry.
+- A connection that closes under a waiting call, because the sign-in ended or another call reconnected, ends that call at once. It isn't sent again: the server may already have acted on it.
 - Each change into `connected`, `failed` or `needs_auth` emits `custom` `mcp_server_state` with `server`, `state`, `error` and `server_info`; a removed server emits `state: "removed"`.
 
 A dead server fails the tool call, never the run. A call to a server that is disabled or needs auth returns an error result at once; for other states the handle first tries to connect within the tool's timeout.
